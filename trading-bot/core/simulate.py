@@ -181,7 +181,7 @@ def portfolio(signals: list[Signal], data: dict[str, Candles], start: float = 10
 
         # 2) เปิดไม้ใหม่ (เหรียญหนาแน่นกว่าได้ก่อน) ทุกไม้ผ่านกำแพงความเสี่ยง
         while qi < len(hours) and hours[qi] <= T:
-            for s in sorted(queue[hours[qi]], key=lambda q: q.rank):
+            for s in sorted(queue[hours[qi]], key=lambda q: (q.rank, q.strategy, q.sym)):
                 c, e = data[s.sym], s.i + 1 + delay
                 if e >= len(c) or not c.ok[e]:
                     continue

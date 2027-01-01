@@ -55,7 +55,7 @@ class Ledger:
                             [(k, json.dumps(v)) for k, v in kv.items()])
 
     def rows(self, where: str = "1", *args) -> list[sqlite3.Row]:
-        return self.db.execute(f"SELECT * FROM orders WHERE {where} ORDER BY signal_t, rank, id", args).fetchall()
+        return self.db.execute(f"SELECT * FROM orders WHERE {where} ORDER BY signal_t, rank, strategy, sym", args).fetchall()
 
     # ---------- คำสั่ง ----------
 

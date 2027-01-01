@@ -11,3 +11,10 @@ utc,idea_id,behavior,stage,zone,verdict,n,detail,settings,code_hash
 2027-01-01 16:17,expiry-revert,options_expiry,score,-,ตก,0,"{""lead"": 9, ""redteam"": 7, ""cause"": [2, 1], ""timing"": [3, 2], ""history"": 2, ""room"": 2}",{},
 2027-01-01 16:17,us-night,time_of_day,score,-,ตก,0,"{""lead"": 8, ""redteam"": 8, ""cause"": [1, 1], ""timing"": [3, 3], ""history"": 3, ""room"": 1}",{},
 2027-01-01 16:17,fomc-eve,macro_calendar,score,-,ตก,0,"{""lead"": 8, ""redteam"": 8, ""cause"": [1, 1], ""timing"": [3, 3], ""history"": 1, ""room"": 3}",{},
+2027-01-01 16:18,liq-flush,liquidation,napkin,research,ตก,20,"{""right"": 10.0, ""median_net"": 0.002402, ""ordinary"": 0.003181}",{},c60fdaf1169b5ce1
+2027-01-01 16:18,short-squeeze,funding,napkin,research,ตก,20,"{""right"": 8.0, ""median_net"": -0.008215, ""ordinary"": -0.012146}",{},c60fdaf1169b5ce1
+2027-01-01 16:18,weekend-fade,weekend,napkin,research,ตก,20,"{""right"": 10.0, ""median_net"": -0.001131, ""ordinary"": -0.003985}",{},c60fdaf1169b5ce1
+2027-01-01 16:18,listing-break,listing,napkin,research,ผ่าน,20,"{""right"": 15.0, ""median_net"": 0.041088, ""ordinary"": 0.00762}",{},c60fdaf1169b5ce1
+2027-01-01 16:18,breakout-run,trend,napkin,research,ตก,20,"{""right"": 8.0, ""median_net"": -0.034489, ""ordinary"": 0.006224}",{},c60fdaf1169b5ce1
+2027-01-01 16:18,pump-fade,attention,napkin,research,ตก,20,"{""right"": 10.0, ""median_net"": -0.004416, ""ordinary"": -0.007875}",{},c60fdaf1169b5ce1
+2027-01-01 16:20,listing-break,listing,twins,research,ตก,274,"{""average"": 0.002373, ""leaks"": 0, ""ฝาแฝดก่อน 24 ชม."": {""n"": 274, ""real"": 0.002373, ""rival"": 0.113393}, ""ฝาแฝดหลัง 24 ชม."": {""n"": 274, ""real"": 0.002373, ""rival"": -0.002992}, ""BTC ช่วงเดียวกัน"": {""n"": 274, ""real"": 0.002373, ""rival"": -0.00195}}","{""first_hours"": 24, ""days_after_listing"": 30, ""stop_x_normal"": 6}",de00ae3dc984feb4

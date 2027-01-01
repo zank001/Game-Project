@@ -37,12 +37,12 @@ def shift(x: np.ndarray, k: int) -> np.ndarray:
     return out
 
 
-def atr(h: np.ndarray, l: np.ndarray, c: np.ndarray, n: int = 168) -> np.ndarray:
-    """ระยะแกว่งปกติต่อชั่วโมง เฉลี่ย n ชั่วโมง (168 = 7 วัน)"""
+def atr(h: np.ndarray, l: np.ndarray, c: np.ndarray, n: int = 168, least: int | None = None) -> np.ndarray:
+    """ระยะแกว่งปกติต่อชั่วโมง เฉลี่ย n ชั่วโมง (168 = 7 วัน) least = ยอมให้เหรียญใหม่ใช้เท่าที่มี ตั้งแต่กี่ชั่วโมง"""
     prev = shift(c, 1)
-    prev[0] = c[0]
+    prev[:1] = c[:1]
     tr = np.maximum(h, prev) - np.minimum(l, prev)
-    return mean(tr, n)
+    return pd.Series(tr).rolling(n, min_periods=least or n).mean().to_numpy()
 
 
 def first_in(flag: np.ndarray, n: int) -> np.ndarray:

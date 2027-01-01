@@ -31,7 +31,7 @@ REPORT = ROOT / "reports" / "lab.md"
 def twin(w: World, s: Signal, entry: float, shift: int, real: dict[str, np.ndarray]) -> Trade | None:
     """เทรดเดียวกันที่เลื่อนเวลา: ทิศเดิม เหรียญเดิม ระยะจุดตัดเท่าเดิม (เป็น %) ถือเท่าเดิม"""
     c, j = w.data[s.sym], s.i + shift
-    if j < 168 or j + 1 + s.hold >= len(c) or not c.ok[j + 1]:
+    if j < 0 or j + 1 + s.hold >= len(c) or not c.ok[j + 1]:
         return None
     if np.abs(real[s.sym] - j).min() < s.hold:           # ทับช่วงถือของเหตุการณ์จริงอีกครั้งหนึ่ง
         return None

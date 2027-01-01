@@ -1,0 +1,11 @@
+{
+ "listing-break": {
+  "hash": "de00ae3dc984feb4",
+  "locked_utc": "2027-01-01 16:20",
+  "settings": {
+   "first_hours": 24,
+   "days_after_listing": 30,
+   "stop_x_normal": 6
+  }
+ }
+}
