@@ -22,7 +22,7 @@ from core import events, holdout, ideas, passmarks as pm, trials  # noqa: E402
 from core.market import universe_info  # noqa: E402
 from core.settings import DAY, FRESH_START, HISTORY_START, HOLDOUT_START, iso, now_ms  # noqa: E402
 from core.simulate import Result, portfolio, stats  # noqa: E402
-from lab import strategy  # noqa: E402
+from lab import napkin, strategy  # noqa: E402
 from lab.world import World  # noqa: E402
 from risk.risk_wall import stop_flag_on  # noqa: E402
 
@@ -63,26 +63,46 @@ def research_gate(r: Result) -> tuple[list[str], dict]:
     return fails, {**s, "periods": periods, "good_periods": good}
 
 
+def sturdy(r: Result, delayed: Result, trades: int) -> tuple[list[str], dict]:
+    """ข้อที่เหลือของด่านสุดท้าย: จำนวนไม้พอ เข้าช้าหนึ่งแท่งยังกำไร ตัดไม้ที่ดีที่สุดออกยังกำไร"""
+    late = stats(delayed)["net_pct"]
+    without_best = float(sum(sorted((t.pnl for t in r.trades), reverse=True)[pm.DROP_BEST:]))
+    fails = []
+    if trades < pm.TRADES_TOTAL:
+        fails.append(f"รวม {trades} ไม้ ต้อง {pm.TRADES_TOTAL}")
+    if late <= 0:
+        fails.append(f"เข้าช้าไป 1 แท่งแล้วขาดทุน {late:+.2%}")
+    if without_best <= 0:
+        fails.append(f"ตัด {pm.DROP_BEST} ไม้ที่ดีที่สุดออกแล้วขาดทุน {without_best:+,.0f} USDT")
+    return fails, {"delayed_net_pct": late, "without_best_3": without_best}
+
+
 def final_gate(hidden: Result, delayed: Result, research_trades: int) -> tuple[list[str], dict]:
-    s, late = stats(hidden), stats(delayed)
-    pnl = sorted((t.pnl for t in hidden.trades), reverse=True)
-    without_best = float(sum(pnl[pm.DROP_BEST:]))
+    s = stats(hidden)
     fails = quality_fails(s, "ข้อสอบซ่อน")
     if s["trades"] < pm.TRADES_HIDDEN:
         fails.append(f"ข้อสอบซ่อนมี {s['trades']} ไม้ ต้อง {pm.TRADES_HIDDEN}")
-    if s["trades"] + research_trades < pm.TRADES_TOTAL:
-        fails.append(f"รวม {s['trades'] + research_trades} ไม้ ต้อง {pm.TRADES_TOTAL}")
-    if late["net_pct"] <= 0:
-        fails.append(f"เข้าช้าไป 1 แท่งแล้วขาดทุน {late['net_pct']:+.2%}")
-    if without_best <= 0:
-        fails.append(f"ตัด {pm.DROP_BEST} ไม้ที่ดีที่สุดออกแล้วขาดทุน {without_best:+,.0f} USDT")
-    return fails, {**s, "delayed_net_pct": late["net_pct"], "without_best_3": without_best}
+    more, extra = sturdy(hidden, delayed, s["trades"] + research_trades)
+    return fails + more, {**s, **extra}
 
 
-def audit(r: Result, mod) -> dict:
+def night_gate(r: Result, delayed: Result) -> tuple[list[str], dict]:
+    """ไอเดียกะกลางคืนห้ามใช้ข้อสอบซ่อน จึงต้องผ่านข้ออื่นของด่านสุดท้ายให้ครบในห้องวิจัย ก่อนไปพิสูจน์ด้วยเงินจำลอง"""
+    fails, s = research_gate(r)
+    more, extra = sturdy(r, delayed, s["trades"])
+    return fails + more, {**s, **extra}
+
+
+def delisted(w: World) -> set[str]:
+    """เหรียญที่เลิกซื้อขายแล้ว ดูจากวันสุดท้ายที่มีคนซื้อขายจริง เพราะคลังราคาเติมแท่งเปล่าต่อให้บางเหรียญหลังถูกถอด"""
+    info, end = universe_info(), max(int(c.t[-1]) for c in w.data.values())
+    return {s for s, c in w.data.items() if info[s]["perp_last_ms"] < FRESH_START - DAY
+            or end - c.t[np.flatnonzero(c.qv > 0)[-1]] > 7 * DAY}
+
+
+def audit(r: Result, mod, w: World) -> dict:
     """เรื่องที่ Red team ต้องเช็ก: เหรียญที่ถูกถอด วันประกาศ และไม้ที่กระจุกวันเดียวกัน"""
-    info = universe_info()
-    dead = {t.sym for t in r.trades if info[t.sym]["perp_last_ms"] < FRESH_START - DAY}      # วันนี้ไม่มีให้เทรดแล้ว
+    dead = delisted(w) & {t.sym for t in r.trades}
     lead = []
     if "unlock" in mod.BEHAVIOR:
         for t in r.trades:
@@ -165,9 +185,10 @@ def run_research(idea_id: str, w: World | None = None) -> bool:
         raise SystemExit(f"{idea_id} ทดสอบห้องวิจัยไปแล้ว")
     mod, card = strategy.verify(idea_id), ideas.find(idea_id, ideas.SURVIVORS)
     w = w or World()
-    r = portfolio(strategy.all_signals(w, mod), w.data)
-    fails, s = research_gate(r)
-    extra = audit(r, mod)
+    sig = strategy.all_signals(w, mod)
+    r = portfolio(sig, w.data)
+    fails, s = night_gate(r, portfolio(sig, w.data, delay=pm.EXTRA_DELAY_H)) if by_night(card) else research_gate(r)
+    extra = audit(r, mod, w)
     trials.log(idea_id, mod.BEHAVIOR, "backtest-research", "research", "ผ่าน" if not fails else "ตก", s["trades"],
                {**{k: round(v, 6) if isinstance(v, float) else v for k, v in s.items()}, "audit": extra}, mod.SETTINGS, strategy.fingerprint(idea_id))
     save(describe(f"{idea_id} ห้องวิจัย", fails, s, r, extra, mod))
@@ -192,12 +213,14 @@ def run_final(idea_id: str) -> bool:
     if by_night(card):
         raise SystemExit("ไอเดียจากกะกลางคืนห้ามใช้ข้อสอบซ่อน ให้พิสูจน์ด้วยเงินจำลองบนข้อมูลใหม่")
     research = json.loads(got["detail"])
+    if old := napkin.same_events(World(), idea_id, [k for k in holdout.sat() if k != idea_id]):
+        raise SystemExit(f"{idea_id} ซ้ำกับ {old[0]} ที่เคยสอบไปแล้ว (เหตุการณ์ {old[1]:.0%} เกิดที่เดียวกัน) ข้อสอบซ่อนเปิดไม่ได้อีก")
     permit = holdout.open_exam(idea_id, mod.BEHAVIOR, fp, int(got["n"]), research["pf"])
     w = World(permit, ("research", "hidden"))
     sig = [s for s in strategy.all_signals(w, mod, since=HOLDOUT_START) if s.t < FRESH_START]
     r, late = portfolio(sig, w.data), portfolio(sig, w.data, delay=pm.EXTRA_DELAY_H)
     fails, s = final_gate(r, late, int(got["n"]))
-    extra = audit(r, mod)
+    extra = audit(r, mod, w)
     trials.log(idea_id, mod.BEHAVIOR, "backtest-final", "hidden", "ผ่าน" if not fails else "ตก", s["trades"],
                {**{k: round(v, 6) if isinstance(v, float) else v for k, v in s.items()}, "audit": extra}, mod.SETTINGS, fp)
     save(describe(f"{idea_id} ข้อสอบซ่อน", fails, s, r, extra, mod))

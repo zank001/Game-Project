@@ -2,7 +2,10 @@
 
   python lab/calibrate.py [จำนวนไอเดียต่อระดับ]
 
-ไอเดียปลอมหนึ่งตัว = จังหวะสุ่มบนราคาจริง แล้วเลือกทิศให้ถูกตามอัตราที่กำหนด
+ไอเดียปลอมมีสามแบบ ทุกแบบรู้ล่วงหน้าว่าถูกทางกี่เปอร์เซ็นต์
+  เวลาสุ่ม        จังหวะสุ่มบนราคาจริง แล้วเลือกทิศให้ถูกตามอัตราที่กำหนด เหมือนไอเดียที่ใช้นาฬิกาหรือปฏิทิน
+  ตามราคาที่วิ่ง    เหรียญวิ่งแรงใน 24 ชม. แล้วตามทิศนั้น เหตุการณ์จริงทุกครั้ง ตัดทิ้งแบบสุ่มจนเหลืออัตราถูกตามที่กำหนด
+  สวนราคาที่วิ่ง    เหมือนกันแต่เดินสวนทาง
   ถูก 50%   = เดาสุ่ม ไม่มีอะไรดีเลย ด่านที่ดีต้องให้ตกเกือบหมด
   ถูก 60%+  = มีของจริง ด่านที่ดีต้องให้ผ่าน ถ้าตกหมดแปลว่าด่านโหดเกินไป
 ไม่ใช่ไอเดียจริง จึงไม่จดใน reports/trials.csv และไม่มีทางไปถึง reports/winners.csv
@@ -29,7 +32,8 @@ from lab.world import World  # noqa: E402
 REPORT = ROOT / "reports" / "calibration.md"
 LEVELS = (0.50, 0.55, 0.60, 0.65, 0.70)       # โอกาสที่ทิศถูก
 HOLDS = (4, 8, 12, 16, 24)
-STEP = 16                                     # ให้เหตุการณ์ของเหรียญเดียวกันห่างกันพอควร
+SIZES = (0.06, 0.08, 0.10, 0.15)              # วิ่งเท่านี้ใน 24 ชม. ถึงนับว่าเกิดเหตุการณ์
+KINDS = {"เวลาสุ่ม": 0, "ตามราคาที่วิ่ง": 1, "สวนราคาที่วิ่ง": -1}
 W: World | None = None
 
 
@@ -60,14 +64,48 @@ def fake(w: World, seed: int, right: float) -> SimpleNamespace:
     return SimpleNamespace(ID=f"fake-{seed}", BEHAVIOR="fake", UNIVERSE="liquid", HOLD=hold, RISK=passmarks.RISK_PER_TRADE, SETTINGS={}, signals=signals)
 
 
-def trial(job: tuple[int, float]) -> dict:
-    seed, right = job
-    mod = fake(W, seed, right)
+def runner(size: float, way: int):
+    """กฎจริงที่อยู่ข้างใต้ไอเดียปลอมแบบราคาวิ่ง: แท่งแรกที่ราคาขยับเกิน size ใน 24 ชม. ตามทิศ (+1) หรือสวนทาง (-1)"""
+    def signals(c):
+        normal = ta.atr(c.h, c.l, c.c)
+        past = np.nan_to_num(c.c / ta.shift(c.c, 24) - 1)
+        on = np.abs(past) >= size
+        on[1:] &= ~on[:-1]
+        d = np.where(on & np.isfinite(normal), np.sign(past) * way, 0).astype(np.int8)
+        return d, c.c - d * 4 * normal
+    return signals
+
+
+def jump(seed: int, right: float, way: int) -> SimpleNamespace:
+    """ไอเดียปลอมที่เกิดจากราคา: เหตุการณ์จริงทุกครั้ง แต่ตัดทิ้งแบบสุ่มจนถูกทางตามอัตราที่กำหนด"""
+    hold, rule = HOLDS[1:][seed % 4], runner(SIZES[seed // 4 % 4], way)
+    plan: dict[str, tuple] = {}
+
+    def signals(c):
+        if c.sym not in plan:
+            d, stop = rule(c)
+            d[-(hold + 2):] = 0
+            n, ahead = len(c) - hold - 1, np.zeros(len(c))
+            ahead[:n] = c.o[1 + hold:1 + hold + n] / c.o[1:1 + n] - 1
+            good = ahead * d > 0
+            g, b = max(1, (good & (d != 0)).sum()), max(1, (~good & (d != 0)).sum())
+            keep = np.where(good, right / (1 - right) * b / g, (1 - right) / right * g / b)      # ฝั่งที่เกินถูกตัด อีกฝั่งอยู่ครบ
+            r = np.random.default_rng([seed, 9, sum(map(ord, c.sym)) * 7919 + len(c.sym)])
+            plan[c.sym] = np.where(r.random(len(c)) < keep, d, 0).astype(np.int8), stop
+        return plan[c.sym]
+    return SimpleNamespace(ID=f"jump-{seed}", BEHAVIOR="fake", UNIVERSE="liquid", HOLD=hold, RISK=passmarks.RISK_PER_TRADE, SETTINGS={}, signals=signals,
+                           rule=SimpleNamespace(signals=rule))
+
+
+def trial(job: tuple[str, int, float]) -> dict:
+    kind, seed, right = job
+    mod = jump(seed, right, KINDS[kind]) if KINDS[kind] else fake(W, seed, right)
     quick = napkin.run(W, mod.ID, Trigger(lambda c: mod.signals(c)[0], mod.UNIVERSE, mod.HOLD))
     sig = strategy.all_signals(W, mod)
-    twins = lab.verdict(lab.compare(W, sig))
+    look = strategy.memory(W, mod.rule, sig) if KINDS[kind] else 0          # วัดจากกฎจริงข้างใต้ เหมือนที่ห้องแล็บวัดกลยุทธ์จริง
+    twins = lab.verdict(lab.compare(W, sig, look))
     fails, s = research_gate(portfolio(sig, W.data))
-    return {"right": right, "napkin": not quick["fails"], "twins": not twins, "research": not fails, "trades": s["trades"], "avg": s["avg_net"]}
+    return {"kind": kind, "right": right, "look": look, "napkin": not quick["fails"], "twins": not twins, "research": not fails, "trades": s["trades"], "avg": s["avg_net"]}
 
 
 def load() -> None:
@@ -80,8 +118,9 @@ def load() -> None:
 
 def main(n: int) -> None:
     load()
-    jobs = [(k, r) for r in LEVELS for k in range(n if r > 0.5 else 4 * n)]           # ระดับเดาสุ่มสำคัญสุด จึงลองเป็นสี่เท่า
-    with ProcessPoolExecutor(4, initializer=load) as ex:
+    jobs = [(kind, k, r) for kind, way in KINDS.items() for r in LEVELS                     # ระดับเดาสุ่มสำคัญสุด จึงลองเป็นสี่เท่า
+            for k in range((n // 2 if way else n) * (1 if r > 0.5 else 4))]
+    with ProcessPoolExecutor(3, initializer=load) as ex:
         got = list(ex.map(trial, jobs, chunksize=2))
     gates = ("napkin", "twins", "research")
 
@@ -92,11 +131,13 @@ def main(n: int) -> None:
     head = "| {} | จำนวนไอเดีย | กำไรเฉลี่ยต่อไม้หลังต้นทุน | ผ่าน napkin | ผ่านฝาแฝด | ผ่านวิจัย | ผ่านครบสามด่าน |"
     line = "|---|---|---|---|---|---|---|"
     out = ["# ด่านเข้มแค่ไหน: ทดสอบด้วยไอเดียปลอมที่รู้คำตอบ", "",
-           "ไอเดียปลอมทุกตัวใช้จังหวะสุ่มบนราคาจริงของห้องวิจัย หักต้นทุนเต็ม ผ่านกำแพงความเสี่ยงเดียวกับของจริง",
-           f"ค่ากลาง {int(np.median([x['trades'] for x in got]))} ไม้ต่อไอเดีย ไม่ได้วัดข้อสอบซ่อน เพราะต้องเปิดข้อมูลที่ซ่อนไว้", "",
-           "## แยกตามโอกาสที่ทายทิศถูก", "", head.format("ทายทิศถูก"), line]
-    out += [row(f"{r:.0%}" + (" (เดาสุ่ม)" if r == 0.5 else ""), [x for x in got if x["right"] == r]) for r in LEVELS]
-    out += ["", "## แยกตามกำไรที่ไอเดียปลอมทำได้บนราคาชุดนี้", "",
+           "ไอเดียปลอมทุกตัวเทรดบนราคาจริงของห้องวิจัย หักต้นทุนเต็ม ผ่านกำแพงความเสี่ยงเดียวกับของจริง",
+           "ไม่ได้วัดข้อสอบซ่อน เพราะต้องเปิดข้อมูลที่ซ่อนไว้", ""]
+    for kind in KINDS:
+        mine = [x for x in got if x["kind"] == kind]
+        out += [f"## ไอเดียแบบ{kind}: ค่ากลาง {int(np.median([x['trades'] for x in mine])):,} ไม้ต่อไอเดีย", "", head.format("ทายทิศถูก"), line]
+        out += [row(f"{r:.0%}" + (" (เดาสุ่ม)" if r == 0.5 else ""), [x for x in mine if x["right"] == r]) for r in LEVELS] + [""]
+    out += ["## แยกตามกำไรที่ไอเดียปลอมทำได้บนราคาชุดนี้", "",
             "กลุ่มขาดทุนตกทุกตัวอยู่แล้วโดยกติกา เพราะด่านวิจัยดูกำไรจากราคาชุดเดียวกัน จึงไม่ใช่หลักฐานว่าด่านแม่น ให้ดูแถวเดาสุ่มข้างบนแทน", "",
             head.format("กำไรต่อไม้"), line]
     for name, lo, hi in (("ขาดทุน", -9, 0), ("0 ถึง 0.25%", 0, 0.0025), ("0.25 ถึง 0.5%", 0.0025, 0.005), ("0.5 ถึง 1%", 0.005, 0.01), ("เกิน 1%", 0.01, 9)):

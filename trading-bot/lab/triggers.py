@@ -25,7 +25,7 @@ class Trigger:
     find: Callable[[Candles], np.ndarray]
     universe: str          # liquid = 30 อันดับแรก, wide = 100 อันดับแรก, majors = BTC+ETH, any = ทุกเหรียญที่เทรดได้
     hold: int              # ชั่วโมง
-    learned_from: str = ""  # เกิดจากการอ่านผลของไอเดียไหน เหตุการณ์ที่เคยเห็นแล้วห้ามใช้ทดสอบซ้ำ
+    learned_from: str = ""  # ต้องตรงกับช่อง "ต่อยอดจาก" ในการ์ด เหตุการณ์ที่ไอเดียต้นทางใช้ไปแล้วห้ามใช้ทดสอบซ้ำ
 
 
 def _dir(up: np.ndarray, down: np.ndarray) -> np.ndarray:

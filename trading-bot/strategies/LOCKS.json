@@ -6,7 +6,8 @@
    "first_hours": 24,
    "days_after_listing": 30,
    "stop_x_normal": 6
-  }
+  },
+  "universe_size": 30
  },
  "crowd-crack": {
   "hash": "b2ce098e4614c638",
@@ -15,6 +16,7 @@
    "funding_per_8h": 0.0005,
    "drop_x_normal": 2,
    "stop_x_normal": 4
-  }
+  },
+  "universe_size": 30
  }
 }

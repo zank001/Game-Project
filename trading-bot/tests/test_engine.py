@@ -4,10 +4,13 @@
 """
 import csv
 from dataclasses import replace
+from functools import lru_cache
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from core import events
 from core.simulate import portfolio, run_trade
 from engine import paper_engine as pe
 from engine.feed import Quote, ReplayFeed
@@ -337,7 +340,7 @@ def test_only_approved_untouched_strategies_run(tmp_path, monkeypatch):
     (tmp_path / "strategies").mkdir()
     monkeypatch.setattr(strategy, "DIR", tmp_path / "strategies")
     monkeypatch.setattr(strategy, "LOCKS", tmp_path / "strategies" / "LOCKS.json")
-    code = 'ID="idea-{0}"\nBEHAVIOR="b"\nUNIVERSE="any"\nHOLD=4\nRISK=0.0025\nSETTINGS={{}}\ndef signals(c): ...\n'
+    code = 'ID="idea-{0}"\nBEHAVIOR="trend"\nUNIVERSE="any"\nHOLD=4\nRISK=0.0025\nSETTINGS={{}}\ndef signals(c): ...\n'
     book = []
     for k, ok in (("a", "yes"), ("b", "no"), ("c", "yes"), ("d", "YES ")):
         (tmp_path / "strategies" / f"idea_{k}.py").write_text(code.format(k))
@@ -350,6 +353,48 @@ def test_only_approved_untouched_strategies_run(tmp_path, monkeypatch):
         f.write("# แก้หลังอนุมัติ\n")
     assert set(pe.approved(tmp_path)) == {"idea-a", "idea-d"}
     assert pe.approved(tmp_path / "nowhere") == {}
+
+
+def test_strategy_tested_on_another_number_of_coins_does_not_run(tmp_path, monkeypatch):
+    """ผ่านทดสอบกับ 30 เหรียญ แล้วเจ้าของเปลี่ยนเป็น 50 ใน config.toml: กลยุทธ์นั้นยังไม่เคยถูกทดสอบกับเหรียญชุดใหม่"""
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "strategies").mkdir()
+    monkeypatch.setattr(strategy, "DIR", tmp_path / "strategies")
+    monkeypatch.setattr(strategy, "LOCKS", tmp_path / "strategies" / "LOCKS.json")
+    code = 'ID="idea-{0}"\nBEHAVIOR="trend"\nUNIVERSE="{1}"\nHOLD=4\nRISK=0.0025\nSETTINGS={{}}\ndef signals(c): ...\n'
+    with (tmp_path / "reports" / "winners.csv").open("w", newline="") as f:
+        out = csv.DictWriter(f, ["idea_id", "code_hash", "approved"])
+        out.writeheader()
+        for k, group in (("a", "liquid"), ("b", "majors")):
+            (tmp_path / "strategies" / f"idea_{k}.py").write_text(code.format(k, group))
+            out.writerow({"idea_id": f"idea-{k}", "code_hash": strategy.lock(f"idea-{k}"), "approved": "yes"})
+    assert set(pe.approved(tmp_path)) == {"idea-a", "idea-b"}
+    monkeypatch.setattr(strategy, "config", lambda: {"market": {"universe_size": 50}})
+    assert set(pe.approved(tmp_path)) == {"idea-b"}                            # b ใช้แค่ BTC กับ ETH จำนวนเหรียญไม่เกี่ยว
+    with pytest.raises(strategy.RuleError, match="30 เหรียญ.*50"):
+        strategy.verify("idea-a")
+
+
+def test_unlock_dates_the_owner_has_not_approved_are_never_traded(desk, monkeypatch):
+    """ไอเดียที่อิงวันปลดล็อก: วันที่ยังไม่อนุมัติไม่ถูกใช้ ทั้งตอนทดสอบย้อนหลังและตอนเดินเครื่อง อนุมัติระหว่างเดินเครื่องต้องมีผลเอง"""
+    w = World(walk("AAA", seed=5))
+    days = [T0 + k * DAY for k in (10, 15, 20)]
+    book = [{"kind": "token_unlock", "symbol": "AAA", "t": t, "announced": T0, "status": "sourced", "approved": ok} for t, ok in zip(days, ("no", "yes", "no"))]
+    monkeypatch.setattr(events, "read_calendar", lru_cache(lambda *a: tuple(dict(r) for r in book)))
+
+    def eve(c):
+        d = np.isin(c.t + HOUR, [t - DAY for t, _ in events.unlock_times("AAA")]).astype(np.int8) * -1
+        return d, c.c * 1.2
+    mod = SimpleNamespace(ID="eve", BEHAVIOR="token_unlock", UNIVERSE="any", HOLD=20, RISK=0.0025, SETTINGS={}, signals=eve)
+    assert [s.t for s in strategy.all_signals(w, mod)] == [days[1] - DAY]
+    feed = ReplayFeed(w, T0 + 170 * HOUR)
+    eng = desk(feed, {"eve": mod})
+    run(feed, eng, T0 + 17 * DAY)
+    heard = lambda: [r["signal_t"] for r in eng.led.rows("1")]                 # noqa: E731
+    assert heard() == [days[1] - DAY]
+    book[2]["approved"] = "yes"
+    run(feed, eng, T0 + 25 * DAY)
+    assert heard() == [t - DAY for t in days[1:]]
 
 
 # ---------- STOP.flag และกำแพงความเสี่ยง ----------

@@ -7,6 +7,7 @@ import numpy as np
 
 from core import market
 from core.market import Candles, Universe
+from core.settings import config
 
 MAJORS = ("BTCUSDT", "ETHUSDT")
 
@@ -18,7 +19,7 @@ class World:
         self.data: dict[str, Candles] = {c.sym: c for c in got if c is not None and len(c) > 1}
         for c in self.data.values():
             market.beside(c, self.data.get("BTCUSDT"))
-        self.top = Universe(self.data, 100)               # เรียงอันดับไว้แล้ว 30 อันดับแรก = ส่วนหัวของรายชื่อ
+        self.top = Universe(self.data, max(100, config()["market"]["universe_size"]))      # เรียงอันดับไว้แล้ว กลุ่มเล็กกว่า = ส่วนหัวของรายชื่อ
         self._usd: dict[str, np.ndarray] = {}
 
     def usd(self, sym: str) -> np.ndarray:
@@ -34,7 +35,7 @@ class World:
             return base & (c.sym in MAJORS)
         if kind == "any":
             return base & (c.t >= market.spot_since(c.sym))
-        size = {"liquid": 30, "wide": 100}[kind]
+        size = {"liquid": config()["market"]["universe_size"], "wide": 100}[kind]        # ต้องตรงกับที่ engine/feed.py ใช้ตอนเดินเครื่อง
         out = np.zeros(len(c), bool)
         for m, syms in self.top.by_month.items():
             if c.sym in syms[:size]:

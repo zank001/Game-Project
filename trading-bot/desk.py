@@ -13,6 +13,7 @@
 
 สำหรับนักวิจัย ฝ่ายค้าน และกะกลางคืน
   python desk.py copycheck "<signature>"   ไอเดียนี้ซ้ำกับของเดิมไหม
+  python desk.py blind                     การ์ดใน inbox แบบซ่อนคะแนนของ Lead (ฝ่ายค้านอ่านจากตรงนี้ที่เดียว)
   python desk.py card <ไฟล์.md> [--night]    ส่งการ์ดใหม่เข้า inbox
   python desk.py summary | review | brief  รายงาน
 """
@@ -29,6 +30,7 @@ sys.path.insert(0, str(ROOT))
 from core import ideas  # noqa: E402
 from core.settings import config, iso, local, now_ms  # noqa: E402
 from engine.ledger import Ledger  # noqa: E402
+from engine.paper_engine import yes_list  # noqa: E402
 from night import report  # noqa: E402
 from risk.risk_wall import flag_path, raise_stop_flag, stop_flag_on  # noqa: E402
 
@@ -110,6 +112,20 @@ def accept_loss() -> None:
 
 # ---------- ดูสถานะ ----------
 
+def strategies() -> tuple[bool, str]:
+    """(มีตัวที่เดินได้ไหม, ข้อความ) ตัวที่อนุมัติแล้วแต่เดินไม่ได้ต้องบอกเหตุผลด้วย ไม่งั้นเจ้าของจะรอไม้ที่ไม่มีวันมา"""
+    got = yes_list(ROOT)
+    live, stuck = [k for k, v in got.items() if not isinstance(v, str)], [f"{k} อนุมัติแล้วแต่ไม่เดิน: {v}" for k, v in got.items() if isinstance(v, str)]
+    return bool(live), "\n    ".join([", ".join(live) or "ยังไม่มี", *stuck])
+
+
+def balance_note(led) -> str | None:
+    """เงินเริ่มต้นถูกจดลงสมุดบัญชีตั้งแต่วันแรก แก้ config ทีหลังไม่มีผล ต้องบอก ไม่ใช่เงียบ"""
+    began, now = led.get("start_cash"), config()["account"]["paper_balance"]
+    return None if began == now else (f"เงินจำลองเริ่มที่ {began:,.0f} ไปแล้ว ค่า {now:,.0f} ใน config.toml จึงยังไม่มีผล "
+                                      "ถ้าอยากเริ่มบัญชีใหม่ ให้หยุดบอทแล้วย้ายไฟล์ state/paper.db ไปเก็บที่อื่น")
+
+
 def status() -> None:
     now, led = now_ms(), report.ledger(ROOT)
     print(f"{local(now)} ({config()['account']['timezone']})")
@@ -118,11 +134,12 @@ def status() -> None:
         n = {s: len(led.rows("status=?", s)) for s in ("open", "closed", "skipped")}
         print(f"เงินจำลอง {eq:,.2f} USDT (เริ่ม {start:,.2f}, ต่ำกว่าจุดสูงสุด {max(0, 1 - eq / peak):.2%})")
         print(f"ไม้เปิดอยู่ {n['open']} ปิดแล้ว {n['closed']} ไม่ได้เข้า {n['skipped']}")
+        if note := balance_note(led):
+            print(note)
         for r in led.rows("status='open'"):
             print(f"  {r['strategy']} {r['sym']} {'ซื้อ' if r['d'] > 0 else 'ขาย'} ที่ {r['entry']:.8g} ตัดขาดทุน {r['stop']:.8g} ปิดไม่เกิน {local(r['due_t'])}")
     print("\n".join([report.quiet(led, now) or "เครื่องเทรดเดินอยู่", *report.resting(led, now)]))
-    live = [r["idea_id"] for r in report.winners(ROOT) if r["approved"].strip().lower() == "yes"]
-    print("กลยุทธ์ที่คุณอนุมัติ: " + (", ".join(live) or "ยังไม่มี"))
+    print("กลยุทธ์ที่คุณอนุมัติ: " + strategies()[1])
     todo = report.decisions(now, ROOT, led)
     print(f"เรื่องที่รอคุณ: {len(todo)}")
     for d in todo:
@@ -164,9 +181,11 @@ def check() -> bool:
     line(None if stop_flag_on(ROOT) else True, "มี STOP.flag บอทจะไม่เปิดไม้ใหม่" if stop_flag_on(ROOT) else "ไม่มี STOP.flag")
     hist = len(list((ROOT / "data" / "history" / "research" / "klines").glob("*.npz")))
     line(True if hist else None, f"ราคาย้อนหลัง {hist} เหรียญ" if hist else "ยังไม่มีราคาย้อนหลัง (ใช้เฉพาะงานวิจัย): สั่ง python data/download.py")
-    live = [r["idea_id"] for r in report.winners(ROOT) if r["approved"].strip().lower() == "yes"]
-    line(True if live else None, f"กลยุทธ์ที่อนุมัติ: {', '.join(live)}" if live else "ยังไม่มีกลยุทธ์ที่อนุมัติ บอทจะเฝ้าตลาดแต่ไม่เทรด")
+    if (led := report.ledger(ROOT)) is not None and (note := balance_note(led)):
+        line(None, note)
     if not missing:
+        ok, text = strategies()
+        line(True if ok else None, f"กลยุทธ์ที่อนุมัติ: {text}" + ("" if ok else "\n    บอทจะเฝ้าตลาดแต่ไม่เทรด"))
         from engine.feed import LiveFeed
         try:
             feed = LiveFeed(config()["market"]["universe_size"])
@@ -200,6 +219,12 @@ def card(path: str, night: bool) -> None:
         print(f"รับ {c.id} แล้ว ใช้ทดสอบเฉพาะเหตุการณ์ที่เกิดหลังจากนี้หรือที่ยังไม่เคยเห็นผล")
 
 
+def blind() -> None:
+    """ฝ่ายค้านต้องให้คะแนนเองก่อนเห็นของ Lead จึงพิมพ์การ์ดโดยไม่มีช่องคะแนน"""
+    for c in ideas.read(ideas.INBOX):
+        print(ideas.Card(c.id, c.title, {k: v for k, v in c.fields.items() if k not in ("score", "status")}).text())
+
+
 def save(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -224,6 +249,8 @@ def main(a: list[str]) -> None:
         save(ROOT / "reports" / "night" / f"{report.yesterday(now_ms())[2]}.md", report.summary(now_ms(), ROOT, report.ledger(ROOT)))
     elif cmd == "brief":
         save(ROOT / "reports" / "brief.md", report.brief(now_ms(), ROOT, report.ledger(ROOT)))
+    elif cmd == "blind":
+        blind()
     elif cmd == "accept-loss":
         accept_loss()
     elif cmd in ("approve", "approve-dates", "resume", "copycheck") and len(rest) == 1:

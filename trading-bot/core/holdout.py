@@ -1,7 +1,7 @@
 """กุญแจห้องข้อสอบ (25% ท้าย): แต่ละไอเดียเปิดได้ครั้งเดียวในชีวิต
 
 ก่อนเปิด ต้องผ่านทุกข้อ
-  1. ไม่เคยเปิดมาก่อน (ดู reports/holdout_ledger.csv)
+  1. ไม่เคยเปิดมาก่อน ทั้งในชื่อนี้และในชื่ออื่น (ดู reports/holdout_ledger.csv)
   2. ไฟล์กลยุทธ์ตรงกับลายนิ้วมือที่ล็อกไว้ก่อนทดสอบ
   3. ผ่านด่านวิจัยแล้ว (backtest.py เป็นคนเรียก)
 ระบบจดลงสมุด "ก่อน" เปิดเสมอ ถ้าโปรแกรมล้มกลางทาง ก็นับว่าใช้สิทธิ์ไปแล้ว
@@ -32,17 +32,20 @@ class ExamPermit:
 _issued: list[ExamPermit] = []          # เก็บตัวใบอนุญาตไว้เอง ปลอมขึ้นมาใหม่ให้หน้าตาเหมือนก็ใช้ไม่ได้
 
 
-def used(idea_id: str, ledger: Path = LEDGER) -> bool:
-    if not ledger.exists():
-        return False
-    with ledger.open(encoding="utf-8") as f:
-        return any(r["idea_id"] == idea_id for r in csv.DictReader(f))
+def sat(ledger: Path | None = None) -> list[str]:
+    """ไอเดียที่เคยสอบไปแล้ว"""
+    p = ledger or LEDGER
+    if not p.exists():
+        return []
+    with p.open(encoding="utf-8") as f:
+        return [r["idea_id"] for r in csv.DictReader(f)]
 
 
 def open_exam(idea_id: str, behavior: str, code_hash: str, research_trades: int,
-              research_pf: float, ledger: Path = LEDGER) -> ExamPermit:
+              research_pf: float, ledger: Path | None = None) -> ExamPermit:
     """ออกใบอนุญาตเปิดห้องข้อสอบหนึ่งครั้ง"""
-    if used(idea_id, ledger):
+    ledger = ledger or LEDGER
+    if idea_id in sat(ledger):
         raise HoldoutLocked(f"{idea_id} เคยสอบไปแล้ว ข้อสอบซ่อนเปิดดูได้ครั้งเดียว")
     ledger.parent.mkdir(parents=True, exist_ok=True)
     new = not ledger.exists()

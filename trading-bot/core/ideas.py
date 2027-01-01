@@ -5,8 +5,9 @@
   survivors.md  ผ่าน napkin test รอสร้างเป็นกลยุทธ์
   graveyard.md  ตายแล้ว พร้อมสาเหตุ วันที่ ด่านที่ตก และหลักฐาน
 
-ลายเซ็นไอเดีย (signature) = พฤติกรรม | ทิศ | ส่วนประกอบของ trigger  ไม่มีตัวเลข
-จึงจับได้ทั้งการเปลี่ยนชื่อ (rename) และการขยับตัวเลข (retune)
+ลายเซ็นไอเดีย (signature) = พฤติกรรม | ทิศ | ส่วนประกอบของ trigger  เทียบโดยไม่สนตัวเลข ทิศ และชื่อ
+จึงจับได้ทั้งการเปลี่ยนชื่อ (rename) ขยับตัวเลข (retune) และกลับทิศ แต่จับได้เท่าที่คนเขียนการ์ดใช้คำเดิม
+ด่านที่สองอยู่ใน lab/napkin.py (same_events) เทียบว่าเหตุการณ์เกิดที่เดียวกันจริงไหม เปลี่ยนคำกี่คำก็หนีไม่พ้น
 """
 from __future__ import annotations
 
@@ -15,14 +16,15 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from core import passmarks
+from core import behaviors, passmarks
 from core.settings import DAY, ROOT, iso, now_ms
 
 IDEAS = ROOT / "ideas"
 INBOX, SURVIVORS, GRAVEYARD = IDEAS / "inbox.md", IDEAS / "survivors.md", IDEAS / "graveyard.md"
 
-REQUIRED = ("behavior", "direction", "พฤติกรรม", "ทำไมเกิดซ้ำ", "trigger", "time_window", "ผิดเมื่อ", "signature", "source")
-COPY_LIMIT = 0.5        # ส่วนประกอบ trigger ซ้ำกันตั้งแต่ครึ่งหนึ่ง ถือว่าเป็นไอเดียเดิม
+REQUIRED = ("behavior", "direction", "พฤติกรรม", "ทำไมเกิดซ้ำ", "trigger", "time_window", "ผิดเมื่อ", "signature", "ต่อยอดจาก", "source")
+COPY_LIMIT = 0.5        # พฤติกรรมเดียวกัน ส่วนประกอบ trigger ซ้ำกันตั้งแต่ครึ่งหนึ่ง ถือว่าเป็นไอเดียเดิม
+RENAME_LIMIT = 2 / 3    # เรียกพฤติกรรมคนละชื่อ แต่ส่วนประกอบซ้ำกันตั้งแต่สองในสาม ก็ยังเป็นไอเดียเดิม
 
 
 @dataclass
@@ -87,16 +89,20 @@ def _parts(sig: str) -> tuple[str, str, set[str]]:
 
 
 def copy_of(card: Card, others: list[Card]) -> Card | None:
-    """คืนการ์ดเก่าที่เป็นไอเดียเดียวกัน (พฤติกรรมเดียวกัน ทิศทับกัน trigger คล้ายกัน) ไม่สนชื่อและตัวเลข"""
-    b, d, w = _parts(card["signature"])
+    """คืนการ์ดเก่าที่เป็นไอเดียเดียวกัน ไม่สนชื่อ ตัวเลข และทิศ (กลับทิศของไอเดียที่รู้ผลแล้ว คือการเลือกข้างหลังดูเฉลย)"""
+    b, _, w = _parts(card["signature"])
     for old in others:
         if old.id == card.id:
             return old
-        b2, d2, w2 = _parts(old["signature"])
-        same_way = d == d2 or "both" in (d, d2)
-        if b == b2 and same_way and w and w2 and len(w & w2) / min(len(w), len(w2)) >= COPY_LIMIT:
+        b2, _, w2 = _parts(old["signature"])
+        if w and w2 and len(w & w2) / min(len(w), len(w2)) >= (COPY_LIMIT if b == b2 else RENAME_LIMIT):
             return old
     return None
+
+
+def sources(text: str) -> list[str]:
+    """ชื่อไอเดียเก่าในช่อง "ต่อยอดจาก" คั่นด้วยจุลภาค ("ไม่มี" = ไม่ได้มาจากผลของไอเดียไหน)"""
+    return [x for x in re.split(r"[,\s]+", text) if x and x != "ไม่มี"]
 
 
 def refuse(card: Card, night: bool, now: int | None = None) -> list[str]:
@@ -106,6 +112,12 @@ def refuse(card: Card, night: bool, now: int | None = None) -> list[str]:
     bad = [f"ช่องว่าง: {k}" for k in card.missing()]
     if card["signature"].count("|") != 2:
         bad.append("signature ต้องเป็น behavior|direction|ส่วนที่1+ส่วนที่2")
+    if not behaviors.known(card["behavior"]):
+        bad.append(f"ไม่รู้จักพฤติกรรม {card['behavior']}: ใช้คำใน core/behaviors.py หรือเพิ่มคำใหม่พร้อมบอกตระกูล")
+    elif card["signature"].split("|")[0].strip() != card["behavior"]:
+        bad.append("คำแรกของ signature ต้องเป็นคำเดียวกับช่อง behavior")
+    ids = {c.id for c in alive + dead}
+    bad += [f"ไม่มีไอเดียชื่อ {x} ให้ต่อยอด" for x in sources(card["ต่อยอดจาก"]) if x not in ids]
     if old := copy_of(card, dead):
         bad.append(f"ซ้ำกับไอเดียที่ตายแล้ว {old.id} (ตกด่าน {old['ตกด่าน']})")
     if old := copy_of(card, alive):

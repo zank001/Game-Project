@@ -52,4 +52,4 @@ def last(idea_id: str, stage: str, path: Path = TRIALS) -> dict | None:
 
 def ideas_tried(path: Path = TRIALS) -> int:
     """จำนวนไอเดียที่เคยเห็นผลราคาแล้ว (นับตั้งแต่ napkin test)"""
-    return len({r["idea_id"] for r in rows(path) if r["stage"] != "score"})
+    return len({r["idea_id"] for r in rows(path) if r["stage"] not in ("score", "copy")})

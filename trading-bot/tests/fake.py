@@ -4,7 +4,8 @@ from types import SimpleNamespace
 import numpy as np
 
 from core import market
-from core.settings import DAY, HOUR
+from core.settings import DAY, HISTORY_START, HOUR
+from core.simulate import Result, Trade
 
 T0 = 1_704_067_200_000                # 2024-01-01 00:00 UTC วันจันทร์
 
@@ -42,4 +43,11 @@ def strat(id_="toy", behavior="toy-behavior", every=17, hold=6, stop_pct=0.02, s
     return SimpleNamespace(ID=id_, BEHAVIOR=behavior, UNIVERSE="any", HOLD=hold, RISK=0.0025, SETTINGS={"every": every}, signals=signals)
 
 
-__all__ = ["DAY", "HOUR", "T0", "World", "strat", "walk"]
+def result(pnls, start=HISTORY_START, step=DAY):
+    """ผลทดสอบย้อนหลังที่กำหนดกำไรขาดทุนของแต่ละไม้เอง"""
+    tr = [Trade("s", "b", "BTCUSDT", 1, start + k * step, start + k * step, 100, 95, start + k * step + HOUR,
+                100, "ครบเวลา", net=p / 1_000, notional=1_000, risk=0.0025, pnl=p) for k, p in enumerate(pnls)]
+    return Result(tr, np.array([t.exit_t for t in tr], np.int64), 10_000 + np.cumsum(pnls), 10_000.0)
+
+
+__all__ = ["DAY", "HOUR", "T0", "World", "result", "strat", "walk"]

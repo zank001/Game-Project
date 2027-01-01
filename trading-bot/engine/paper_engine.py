@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT))
 
 import numpy as np  # noqa: E402
 
-from core import market, passmarks  # noqa: E402
+from core import events, market, passmarks  # noqa: E402
 from core.costs import FEE  # noqa: E402
 from core.settings import DAY, HOUR, config, iso  # noqa: E402
 from core.simulate import Signal, Trade, floating, run_trade, sealed, settle, stop_fill, week_of  # noqa: E402
@@ -57,8 +57,8 @@ def words(reason: str) -> str:
     return "; ".join(WORDS.get(r, r) for r in reason.split(",") if r)
 
 
-def approved(root: Path = ROOT) -> dict[str, object]:
-    """กลยุทธ์ที่เจ้าของเขียน approved=yes และโค้ดยังเป็นตัวเดียวกับตอนที่ผ่านทดสอบ"""
+def yes_list(root: Path = ROOT) -> dict[str, object]:
+    """ทุกกลยุทธ์ที่เจ้าของเขียน approved=yes: ตัวกลยุทธ์ถ้าเดินได้ หรือเหตุผลเป็นข้อความถ้าเดินไม่ได้"""
     p = root / "reports" / "winners.csv"
     if not p.exists():
         return {}
@@ -71,9 +71,18 @@ def approved(root: Path = ROOT) -> dict[str, object]:
                 if strategy.fingerprint(r["idea_id"]) != r["code_hash"]:
                     raise strategy.RuleError("โค้ดไม่ตรงกับตอนที่ผ่านทดสอบ")
                 out[r["idea_id"]] = strategy.verify(r["idea_id"])
-            except (strategy.RuleError, OSError) as e:
-                log.error("ไม่เดินเครื่อง %s: %s", r["idea_id"], e)
+            except strategy.RuleError as e:
+                out[r["idea_id"]] = str(e)
     return out
+
+
+def approved(root: Path = ROOT) -> dict[str, object]:
+    """เฉพาะตัวที่เดินได้: เจ้าของอนุมัติ โค้ดยังเป็นตัวเดียวกับตอนที่ผ่านทดสอบ และใช้กับเหรียญจำนวนเดิม"""
+    got = yes_list(root)
+    for k, v in got.items():
+        if isinstance(v, str):
+            log.error("ไม่เดินเครื่อง %s: %s", k, v)
+    return {k: v for k, v in got.items() if not isinstance(v, str)}
 
 
 class Engine:
@@ -231,6 +240,7 @@ class Engine:
         if closed <= heard:
             return
         self.mods = self.strategies()
+        events.read_calendar.cache_clear()                             # เจ้าของอาจเพิ่งอนุมัติวันใหม่ ไม่ต้องรอเปิดเครื่องใหม่
         since, n, late, failed = max(heard, closed - CATCH_UP), 0, [], 0
         todo = [(mod, sym) for mod in self.mods.values() for sym in self.feed.members(mod.UNIVERSE, closed)]
         for mod, sym in todo:
@@ -248,7 +258,7 @@ class Engine:
             if c is None or c.t[-1] + HOUR < closed:
                 late.append(sym)
                 continue
-            d, stop = mod.signals(c)
+            d, stop = strategy.signals(mod, c)
             usd = market.daily_usd(c)
             for i in np.flatnonzero((d != 0) & c.ok & (c.t + HOUR > since) & (c.t + HOUR <= closed)):
                 n += self.led.hear(strategy.signal_at(mod, c, i, d[i], stop[i], usd[i]))

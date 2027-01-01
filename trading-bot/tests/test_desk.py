@@ -19,7 +19,7 @@ from engine.ledger import Ledger
 from lab import strategy
 from night import report, timetable
 from risk import risk_wall
-from tests.fake import DAY, HOUR, T0, World, strat, walk
+from tests.fake import DAY, HOUR, T0, World, result, strat, walk
 
 BKK = ZoneInfo("Asia/Bangkok")
 
@@ -193,6 +193,24 @@ def test_review_points_at_trouble(root):
     assert "หยุดเดินตั้งแต่" in text and "แต่ยังเปิดอยู่" in text
 
 
+def test_approved_strategy_that_cannot_run_says_why(root, capsys):
+    """เจ้าของอนุมัติแล้วแต่บอทไม่เดินให้ ต้องเห็นเหตุผลในสถานะ ไม่ใช่รอไม้ที่ไม่มีวันมา"""
+    winner(root, "idea-a", approved="yes")
+    d.status()
+    assert "idea-a อนุมัติแล้วแต่ไม่เดิน: ไม่มีไฟล์ idea_a.py" in capsys.readouterr().out
+
+
+def test_changing_the_paper_balance_later_is_pointed_out(root, capsys, monkeypatch):
+    """สมุดบัญชีเริ่มไปแล้วด้วยเงินก้อนหนึ่ง แก้ config ทีหลังไม่มีผล ต้องบอก ไม่ใช่เงียบ"""
+    feed, eng = traded(root, 60)
+    monkeypatch.setattr(d, "now_ms", lambda: feed.t)
+    d.status()
+    assert "config.toml" not in capsys.readouterr().out
+    monkeypatch.setattr(d, "config", lambda: {"account": {"timezone": "Asia/Bangkok", "paper_balance": 50_000}, "market": {"universe_size": 30}})
+    d.status()
+    assert "50,000" in (out := capsys.readouterr().out) and "config.toml" in out
+
+
 def test_loss_lock_is_shown_until_the_day_or_week_ends(root, capsys, monkeypatch):
     feed, eng = traded(root, 60)
     eng.led.put(day_start=float("inf"), day=feed.t // DAY)
@@ -274,8 +292,8 @@ def test_supervisor_restarts_a_dead_engine_and_waits_longer_each_time():
 # ---------- กติการับไอเดียใหม่ ----------
 
 def card(id_="new-idea", **kw):
-    f = {"behavior": "new-behavior", "direction": "long", "พฤติกรรม": "x", "ทำไมเกิดซ้ำ": "x", "trigger": "x", "time_window": "ถือ 8 ชม.",
-         "ผิดเมื่อ": "x", "signature": "new-behavior|long|a+b", "source": "x", "score": "2+2+3+2 เหตุผล", **kw}
+    f = {"behavior": "listing", "direction": "long", "พฤติกรรม": "x", "ทำไมเกิดซ้ำ": "x", "trigger": "x", "time_window": "ถือ 8 ชม.",
+         "ผิดเมื่อ": "x", "signature": "listing|long|a+b", "ต่อยอดจาก": "ไม่มี", "source": "x", "score": "2+2+3+2 เหตุผล", **kw}
     return ideas.Card(id_, "ทดสอบ", f)
 
 
@@ -286,12 +304,16 @@ NOW = T0 + 400 * DAY
 @pytest.mark.parametrize("change, night, word", [
     ({"ผิดเมื่อ": ""}, False, "ช่องว่าง"), ({"signature": "แค่คำเดียว"}, False, "signature"),
     ({"score": "2+2+2+2 เหตุผล"}, False, "ต่ำกว่า 9"), ({"score": "เก้าเต็มสิบสอง"}, False, "score"),
-    ({"behavior": "dead-behavior", "signature": "dead-behavior|both|a+c"}, False, "ตายแล้ว"),
-    ({"behavior": "busy", "signature": "busy|short|z"}, False, "มีใบที่รออยู่แล้ว"), ({}, True, "เกิดจากบันทึก"),
-], ids=["ช่องว่าง", "signature ผิดแบบ", "คะแนนไม่ถึง", "ไม่มีคะแนน", "ลอกไอเดียตาย", "พฤติกรรมซ้ำ", "กะคืนไม่อ้างหลักฐาน"])
+    ({"behavior": "trend", "signature": "trend|both|m+n"}, False, "ตายแล้ว"),
+    ({"behavior": "weekend", "signature": "weekend|short|z"}, False, "มีใบที่รออยู่แล้ว"), ({}, True, "เกิดจากบันทึก"),
+    ({"behavior": "listings", "signature": "listings|long|a+b"}, False, "ไม่รู้จักพฤติกรรม"),
+    ({"signature": "trend|long|a+b"}, False, "คำแรกของ signature"), ({"ต่อยอดจาก": ""}, False, "ต่อยอดจาก"),
+    ({"ต่อยอดจาก": "no-such-idea"}, False, "ไม่มีไอเดียชื่อ no-such-idea"),
+], ids=["ช่องว่าง", "signature ผิดแบบ", "คะแนนไม่ถึง", "ไม่มีคะแนน", "ลอกไอเดียตาย", "พฤติกรรมซ้ำ", "กะคืนไม่อ้างหลักฐาน",
+        "สะกดพฤติกรรมเอง", "signature ไม่ตรงกับ behavior", "ไม่บอกว่าต่อยอดจากไหน", "อ้างไอเดียที่ไม่มี"])
 def test_bad_cards_are_refused(root, change, night, word):
-    ideas.add(ideas.GRAVEYARD, card("dead", behavior="dead-behavior", signature="dead-behavior|long|a+b"))
-    ideas.add(ideas.INBOX, card("waiting", behavior="busy", signature="busy|long|q"))
+    ideas.add(ideas.GRAVEYARD, card("dead", behavior="trend", signature="trend|long|m+k"))
+    ideas.add(ideas.INBOX, card("waiting", behavior="weekend", signature="weekend|long|q"))
     assert any(word in r for r in ideas.refuse(card(**change), night, NOW)), ideas.refuse(card(**change), night, NOW)
     assert ideas.refuse(card(**(NIGHT if night else {})), night, NOW) == []
 
@@ -300,7 +322,8 @@ def test_bad_cards_are_refused(root, change, night, word):
 def test_daily_quota(root, night, limit, by):
     for k in range(limit):
         assert ideas.refuse(card(**NIGHT), night, NOW) == []
-        ideas.add(ideas.INBOX, card(f"c{k}", behavior=f"b{k}", signature=f"b{k}|long|w{k}", written_utc=iso(NOW), written_by=by))
+        b = ("trend", "weekend", "funding", "attention")[k]
+        ideas.add(ideas.INBOX, card(f"c{k}", behavior=b, signature=f"{b}|long|{'pqrs'[k]}", written_utc=iso(NOW), written_by=by))
     assert any("โควตา" in r for r in ideas.refuse(card(**NIGHT), night, NOW))
 
 
@@ -315,11 +338,17 @@ def test_card_command_stamps_who_and_when(root):
         d.main(["card", str(f)])
 
 
+def test_red_team_scores_without_seeing_the_lead(root, capsys):
+    ideas.write(ideas.INBOX, [card(score="3+2+3+2 Lead ชอบข้อนี้มาก")])
+    d.main(["blind"])
+    out = capsys.readouterr().out
+    assert "listing|long|a+b" in out and "Lead" not in out and "3+2+3+2" not in out
+
+
 def test_night_idea_goes_to_fresh_paper_data_never_to_the_hidden_exam(root, monkeypatch):
     """ไอเดียกะคืนผ่านห้องวิจัยแล้ว: รอเจ้าของอนุมัติ และเปิดข้อสอบซ่อนไม่ได้"""
     monkeypatch.setattr(bt, "WINNERS", root / "reports" / "winners.csv")
     monkeypatch.setattr(bt, "REPORT", root / "reports" / "backtest.md")
-    monkeypatch.setattr(trials, "FILE", root / "reports" / "trials.csv", raising=False)
     ideas.add(ideas.SURVIVORS, card(written_by="night shift"))
     log = {"twins": {"verdict": "ผ่าน"}}
     monkeypatch.setattr(trials, "last", lambda _id, stage: log.get(stage))
@@ -327,8 +356,7 @@ def test_night_idea_goes_to_fresh_paper_data_never_to_the_hidden_exam(root, monk
     monkeypatch.setattr(strategy, "verify", lambda _id: strat("new-idea", "new-behavior"))
     monkeypatch.setattr(strategy, "fingerprint", lambda _id: "h")
     monkeypatch.setattr(strategy, "all_signals", lambda *a, **k: [])
-    monkeypatch.setattr(bt, "portfolio", lambda *a, **k: None)
-    monkeypatch.setattr(bt, "research_gate", lambda r: ([], {"pf": 1.4, "trades": 150}))
+    monkeypatch.setattr(bt, "portfolio", lambda *a, **k: result([30, -20] * 100, step=9 * DAY))
     monkeypatch.setattr(bt, "audit", lambda *a: {})
     monkeypatch.setattr(bt, "describe", lambda *a: "")
     assert bt.run_research("new-idea", SimpleNamespace(data={}))
@@ -336,6 +364,23 @@ def test_night_idea_goes_to_fresh_paper_data_never_to_the_hidden_exam(root, monk
     assert (row["approved"], row["hidden_pf"]) == ("no", "") and "เงินจำลองบนข้อมูลใหม่" in row["evidence"]
     with pytest.raises(SystemExit, match="กะกลางคืนห้าม"):
         bt.run_final("new-idea")
+
+
+def test_lucky_night_idea_never_reaches_the_owner(root, monkeypatch):
+    """สามไม้ที่กำไรไม่ใช่หลักฐาน: ลงสุสาน ไม่ขึ้นโต๊ะเจ้าของ"""
+    monkeypatch.setattr(bt, "WINNERS", root / "reports" / "winners.csv")
+    monkeypatch.setattr(bt, "REPORT", root / "reports" / "backtest.md")
+    ideas.add(ideas.SURVIVORS, card(written_by="night shift"))
+    monkeypatch.setattr(trials, "last", lambda _id, stage: {"verdict": "ผ่าน"} if stage == "twins" else None)
+    monkeypatch.setattr(trials, "log", lambda *a, **k: None)
+    monkeypatch.setattr(strategy, "verify", lambda _id: strat("new-idea", "new-behavior"))
+    monkeypatch.setattr(strategy, "fingerprint", lambda _id: "h")
+    monkeypatch.setattr(strategy, "all_signals", lambda *a, **k: [])
+    monkeypatch.setattr(bt, "portfolio", lambda *a, **k: result([30, -20, 30], step=600 * DAY))
+    monkeypatch.setattr(bt, "audit", lambda *a: {})
+    monkeypatch.setattr(bt, "describe", lambda *a: "")
+    assert not bt.run_research("new-idea", SimpleNamespace(data={})) and not bt.WINNERS.exists()
+    assert "รวม 3 ไม้ ต้อง 120" in ideas.find("new-idea", ideas.GRAVEYARD)["หลักฐาน"]
 
 
 # ---------- ตัวกวาดตลาด ----------

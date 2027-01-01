@@ -71,6 +71,7 @@ nav a{flex:none;padding:12px 0;color:var(--ink);text-decoration:none;font-size:1
 ul{padding-inline-start:20px;margin:0}li{margin-block:0 10px}li::marker{color:var(--gain)}
 .src{columns:2;column-gap:56px;font-size:15px}.src li{break-inside:avoid;overflow-wrap:anywhere}
 @media(max-width:760px){.src{columns:1}}
+x-w{white-space:nowrap}
 </style>
 </head>
 <body>
@@ -232,6 +233,10 @@ $('src').innerHTML = [
  ['ค่าธรรมเนียม Binance Futures', 'https://www.finder.com/cryptocurrency/trading/binance-futures-fees'],
  ['คลังราคาสาธารณะของ Binance', 'https://data.binance.vision/'],
 ].map(([a, u]) => `<li><a href="${u}">${a}</a></li>`).join('');
+// เบราว์เซอร์แบ่งคำทับศัพท์ไทยผิดที่ จึงห่อไว้ไม่ให้ขึ้นบรรทัดใหม่กลางคำ
+const loan = /(ไอเดีย|คริปโต|แพ็กเกจ)/, walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT), texts = [];
+while (walk.nextNode()) if (loan.test(walk.currentNode.data) && !walk.currentNode.parentElement.closest('script,style')) texts.push(walk.currentNode);
+for (const t of texts) t.replaceWith(...t.data.split(loan).map((x, k) => k % 2 ? Object.assign(document.createElement('x-w'), {textContent: x}) : x));
 }
 </script>
 </body>
