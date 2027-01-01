@@ -7,5 +7,14 @@
    "days_after_listing": 30,
    "stop_x_normal": 6
   }
+ },
+ "crowd-crack": {
+  "hash": "b2ce098e4614c638",
+  "locked_utc": "2027-01-01 16:54",
+  "settings": {
+   "funding_per_8h": 0.0005,
+   "drop_x_normal": 2,
+   "stop_x_normal": 4
+  }
  }
 }

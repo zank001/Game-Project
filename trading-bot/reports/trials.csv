@@ -25,3 +25,4 @@ utc,idea_id,behavior,stage,zone,verdict,n,detail,settings,code_hash
 2027-01-01 16:53,fix-fade,etf_fixing,score,-,ตก,0,"{""lead"": 9, ""redteam"": 8, ""cause"": [2, 2], ""timing"": [3, 2], ""history"": 3, ""room"": 1}",{},
 2027-01-01 16:53,crowd-crack,crowded_longs,score,-,ผ่าน,0,"{""lead"": 10, ""redteam"": 10, ""cause"": [2, 2], ""timing"": [2, 2], ""history"": 3, ""room"": 3}",{},
 2027-01-01 16:53,slow-coin,slow_news,score,-,ตก,0,"{""lead"": 9, ""redteam"": 8, ""cause"": [2, 1], ""timing"": [2, 2], ""history"": 3, ""room"": 2}",{},
+2027-01-01 16:54,crowd-crack,crowded_longs,napkin,research,ผ่าน,20,"{""right"": 12.0, ""median_net"": 0.010165, ""ordinary"": 0.007321}",{},8444a55d45dbf305
