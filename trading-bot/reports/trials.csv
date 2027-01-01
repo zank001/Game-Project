@@ -22,3 +22,6 @@ utc,idea_id,behavior,stage,zone,verdict,n,detail,settings,code_hash
 2027-01-01 16:40,failed-break,breakout_trap,score,-,ตก,0,"{""lead"": 9, ""redteam"": 8, ""cause"": [2, 1], ""timing"": [2, 2], ""history"": 3, ""room"": 2}",{},
 2027-01-01 16:40,day-push,abnormal_day,score,-,ตก,0,"{""lead"": 9, ""redteam"": 8, ""cause"": [2, 1], ""timing"": [2, 2], ""history"": 3, ""room"": 2}",{},
 2027-01-01 16:40,quiet-fade,liquidity_provision,score,-,ตก,0,"{""lead"": 9, ""redteam"": 8, ""cause"": [2, 1], ""timing"": [2, 2], ""history"": 3, ""room"": 2}",{},
+2027-01-01 16:53,fix-fade,etf_fixing,score,-,ตก,0,"{""lead"": 9, ""redteam"": 8, ""cause"": [2, 2], ""timing"": [3, 2], ""history"": 3, ""room"": 1}",{},
+2027-01-01 16:53,crowd-crack,crowded_longs,score,-,ผ่าน,0,"{""lead"": 10, ""redteam"": 10, ""cause"": [2, 2], ""timing"": [2, 2], ""history"": 3, ""room"": 3}",{},
+2027-01-01 16:53,slow-coin,slow_news,score,-,ตก,0,"{""lead"": 9, ""redteam"": 8, ""cause"": [2, 1], ""timing"": [2, 2], ""history"": 3, ""room"": 2}",{},
