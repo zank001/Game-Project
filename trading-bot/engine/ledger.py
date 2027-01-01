@@ -77,8 +77,9 @@ class Ledger:
             (order_id(s.strategy, s.sym, s.t), s.strategy, s.behavior, s.sym, s.d, s.t, s.stop, s.hold, s.slip, s.risk, s.rank))
         return cur.rowcount == 1
 
-    def skip(self, oid: str, reason: str) -> None:
-        self.db.execute("UPDATE orders SET status='skipped', reason=? WHERE id=? AND status='pending'", (reason, oid))
+    def skip(self, oid: str, reason: str, used_slip: float | None = None) -> None:
+        """ไม่เข้าไม้นี้ used_slip = ต้นทุนต่อขาถ้าเข้าตอนนั้น (None = ไม่เห็นราคาเสนอ)"""
+        self.db.execute("UPDATE orders SET status='skipped', reason=?, used_slip=? WHERE id=? AND status='pending'", (reason, used_slip, oid))
 
     def open(self, oid: str, **f) -> bool:
         """เปิดไม้: สถานะกับ fill เขียนพร้อมกัน ถ้าเคยเปิดแล้วไม่ทำอะไร"""

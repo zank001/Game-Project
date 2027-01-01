@@ -21,6 +21,7 @@ class MockBinance(ThreadingHTTPServer):
         self.w, self.t, self.calls, self.fail = world, t, [], None
         self.halted: set[str] = set()                   # เหรียญที่ถูกถอดออกจากตลาด
         self.forgets = False                            # ตลาดไม่ให้แท่งของเหรียญที่ถูกถอดแล้วด้วย
+        self.funding_lag = 0                            # ตลาดประกาศค่า funding หลังเวลาจ่ายกี่มิลลิวินาที
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def exchange(self):
@@ -104,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def funding(self, srv, q):
         c, n = srv.w.data[q["symbol"]], int(q.get("limit", 100))
-        b = min(int(q.get("endTime", srv.t)), srv.t)
+        b = min(int(q.get("endTime", srv.t)), srv.t - srv.funding_lag)
         return [{"symbol": c.sym, "fundingTime": int(t) + 3, "fundingRate": s(r), "markPrice": "1"}       # ของจริงเวลาเพี้ยนไม่กี่มิลลิวินาที
                 for t, r in zip(c.ft, c.fr) if int(q.get("startTime", 0)) <= t + 3 <= b][:n]
 

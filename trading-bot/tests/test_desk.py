@@ -11,6 +11,7 @@ import desk as d
 from backtest import backtest as bt
 from core import ideas, market, passmarks, trials
 from core.settings import iso
+from core.simulate import week_of
 from data import scan
 from engine import paper_engine as pe
 from engine.feed import ReplayFeed
@@ -190,6 +191,17 @@ def test_review_points_at_trouble(root):
     eng.led.db.execute("UPDATE orders SET status='open', due_t=? WHERE id=(SELECT id FROM orders WHERE status='closed' LIMIT 1)", (feed.t - 2 * HOUR,))
     text = report.review(feed.t, root, report.ledger(root))
     assert "หยุดเดินตั้งแต่" in text and "แต่ยังเปิดอยู่" in text
+
+
+def test_loss_lock_is_shown_until_the_day_or_week_ends(root, capsys, monkeypatch):
+    feed, eng = traded(root, 60)
+    eng.led.put(day_start=float("inf"), day=feed.t // DAY)
+    for now, on in ((feed.t, True), (feed.t + DAY, False)):
+        monkeypatch.setattr(d, "now_ms", lambda: now)
+        d.status()
+        assert (risk_wall.WHY["DAY_LOCK"] in capsys.readouterr().out) == on == (risk_wall.WHY["DAY_LOCK"] in report.review(now, root, report.ledger(root)))
+    eng.led.put(week_start=float("inf"), week=week_of(feed.t))
+    assert risk_wall.WHY["WEEK_LOCK"] in report.review(feed.t, root, report.ledger(root)) and not report.resting(report.ledger(root), feed.t + 7 * DAY)
 
 
 def test_brief_has_at_most_three_decisions_most_urgent_first(root):

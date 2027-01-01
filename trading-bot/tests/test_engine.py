@@ -8,7 +8,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from core.simulate import portfolio
+from core.simulate import portfolio, run_trade
 from engine import paper_engine as pe
 from engine.feed import Quote, ReplayFeed
 from engine.ledger import Ledger
@@ -273,6 +273,31 @@ def test_trades_wait_when_the_stop_check_fails(desk):
     assert eng.led.rows("id=?", first["id"])[0]["status"] == "closed" and eng.led.rows("status='open' AND id!=?", first["id"])
 
 
+@pytest.mark.parametrize("coins", [1, 2, 4])
+def test_signals_survive_an_outage_however_few_coins_are_traded(desk, coins):
+    """ตลาดล่ม 7 นาทีตอนแท่งปิด (นานกว่าที่รอแท่งช้า): ต้องรอ ไม่ใช่ถือว่าฟังแล้ว สัญญาณของชั่วโมงนั้นจึงไม่หาย"""
+    class Down(ReplayFeed):
+        down = False
+
+        def candles(self, sym):
+            if self.down:
+                raise ConnectionError("ตลาดล่ม")
+            return super().candles(sym)
+
+    feed = Down(World(*(walk(f"C{k}", seed=k) for k in range(coins))), T0 + 170 * HOUR)
+    eng = desk(feed, {"toy": strat()})
+    warm(feed, eng)
+    first_signal(feed, eng)
+    hour, feed.down = feed.t, True
+    for minute in range(8):
+        feed.t = hour + minute * 60_000
+        with pytest.raises(ConnectionError):
+            eng.step()
+    feed.down = False
+    eng.step()
+    assert len(eng.led.rows("signal_t=?", hour)) == coins and eng.led.get("heard") == hour
+
+
 # ---------- สัญญาณซ้ำ / หมดอายุ / ไม่ได้อนุมัติ ----------
 
 def test_duplicate_signals_make_one_order(desk):
@@ -299,7 +324,6 @@ def test_old_signals_are_logged_not_chased_and_get_imaginary_result(desk):
     late = eng.led.rows("status='skipped' AND reason='EXPIRED'")
     assert len(late) >= 3
     sims = {(s.sym, s.t): s for s in strategy.all_signals(w, strat())}
-    from core.simulate import run_trade
     for r in late:
         if r["why"]:
             assert r["net"] == pytest.approx(run_trade(w.data["AAA"], sims["AAA", r["signal_t"]], 1.0).net)
@@ -342,7 +366,10 @@ def test_stop_flag_cancels_entries_but_exits_still_work(desk):
     risk_wall.raise_stop_flag(desk.root, "ทดสอบ", "2024-01-01 00:00")
     run(feed, eng, feed.t + 60 * HOUR)
     assert not eng.led.rows("status='open'") and len(eng.led.rows("status='closed'")) == held
-    assert {r["reason"] for r in eng.led.rows("status='skipped'")} == {"STOP_FLAG"}
+    skipped = eng.led.rows("status='skipped'")
+    assert skipped and {r["reason"] for r in skipped} == {"STOP_FLAG"}
+    refused = (desk.root / "reports" / "risk.log").read_text(encoding="utf-8").splitlines()
+    assert len(refused) == len(skipped) and all("| toy | toy-behavior |" in x and "| STOP_FLAG |" in x for x in refused)
 
 
 def test_five_percent_drawdown_raises_stop_flag(desk):
@@ -380,8 +407,41 @@ def test_loss_while_asleep_counts_toward_today(desk):
     assert eng.led.rows("status='open' AND strategy='a'")
     feed.t = T0 + 250 * HOUR
     eng.step()
-    assert eng.led.get("cash") < before * 0.99 and eng.led.get("day_start") == before
+    assert eng.led.get("cash") < before * 0.99
     assert "DAY_LOCK" in eng.led.rows("strategy='b'")[0]["reason"]
+
+
+def only(sym, mod):
+    """กลยุทธ์ของเล่นที่เทรดเหรียญเดียว"""
+    real = mod.signals
+    mod.signals = lambda c: real(c) if c.sym == sym else (np.zeros(len(c), np.int8), c.c)
+    return mod
+
+
+@pytest.mark.parametrize("size, again, free, reason", [(0.10, 250, 270, "DAY_LOCK"), (0.15, 280, 340, "WEEK_LOCK")], ids=["วัน", "สัปดาห์"])
+def test_loss_lock_holds_until_the_period_ends_even_if_the_money_comes_back(desk, size, again, free, reason):
+    """AAA ร่วงจนขาดทุนถึงเพดาน แล้ว BBB พุ่งจนพอร์ตกลับมาเท่าเดิม ต้องพักจนหมดวันหรือสัปดาห์อยู่ดี และ backtest ต้องตัดสินเหมือนกัน"""
+    a, b, c = (walk(s, seed=k, vol=0.0005) for k, s in enumerate(("AAA", "BBB", "CCC")))
+    for x in (a.o, a.h, a.l, a.c):
+        x[243:] *= 1 - size
+    for x in (b.o, b.h, b.l, b.c):
+        x[246:] *= 1 + size
+    w = World(a, b, c)
+    mods = {"lose": only("AAA", strat("lose", "b1", every=235, hold=24, side=1)), "win": only("BBB", strat("win", "b2", every=235, hold=24, side=1)),
+            "again": only("CCC", strat("again", "b3", every=again, side=1)), "free": only("CCC", strat("free", "b4", every=free, side=1))}
+    for m in mods.values():
+        m.RISK = 0.005
+    feed = ReplayFeed(w, T0 + 200 * HOUR)
+    eng = desk(feed, mods)
+    warm(feed, eng)
+    run(feed, eng, T0 + (free + 8) * HOUR)
+    line = 10_000 * (1 - (0.01 if reason == "DAY_LOCK" else 0.025))
+    marks = dict(eng.led.db.execute("SELECT (t-?)/?, equity FROM equity", (T0, HOUR)).fetchall())
+    assert marks[244] < line < marks[again]                                   # ขาดทุนถึงเพดานจริง และเด้งกลับมาเหนือเพดานแล้วจริง
+    assert reason in eng.led.rows("strategy='again'")[0]["reason"]
+    assert eng.led.rows("strategy='free'")[0]["status"] == "closed"
+    test = portfolio([s for m in mods.values() for s in strategy.all_signals(w, m, since=T0 + 230 * HOUR) if s.t <= feed.t - HOUR], w.data, slip_x=1)
+    assert sorted(t.strategy for t in test.trades) == ["free", "lose", "win"] and test.refused == {reason: 1}
 
 
 def test_refused_entries_land_in_risk_log_and_skipped(desk):
@@ -405,9 +465,16 @@ def test_wide_spread_is_skipped(desk):
     eng = desk(feed, {"toy": strat()})
     warm(feed, eng)
     first_signal(feed, eng)
-    feed.x = 3.5
+    feed.x = 50                                                              # ต้นทุนครึ่งสเปรดกลายเป็น 0.5% ต่อขา
     eng.step()
-    assert eng.led.rows("signal_t=?", feed.t)[0]["reason"] == "WIDE_SPREAD"
+    r = eng.led.rows("signal_t=?", feed.t)[0]
+    assert r["reason"] == "WIDE_SPREAD"
+    sig = next(s for s in strategy.all_signals(feed.w, strat()) if s.t == r["signal_t"])
+    feed.x = 1
+    run(feed, eng, feed.t + 10 * HOUR)
+    net = eng.led.rows("id=?", r["id"])[0]["net"]                            # ผลสมมติต้องคิดต้นทุนของสเปรดตอนนั้น ไม่ใช่สเปรดปกติ
+    assert net == pytest.approx(run_trade(feed.w.data["AAA"], replace(sig, slip=0.005), 1.0).net)
+    assert net < run_trade(feed.w.data["AAA"], sig, 1.0).net - 0.008
 
 
 # ---------- รีวิวทุก 20 ไม้ ----------

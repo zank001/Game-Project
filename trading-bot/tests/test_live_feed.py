@@ -3,8 +3,9 @@ import numpy as np
 import pytest
 
 from core import market
+from core.costs import funding_paid
 from engine import paper_engine as pe
-from engine.feed import LiveFeed, ReplayFeed
+from engine.feed import LiveFeed, ReplayFeed, Unpublished
 from engine.ledger import Ledger
 from tests.fake import DAY, HOUR, T0, World, strat, walk
 from tests.mock_binance import MockBinance
@@ -111,7 +112,7 @@ def test_live_engine_makes_the_same_trades_as_replay(live, tmp_path, monkeypatch
     """เครื่องเดียวกัน กลยุทธ์เดียวกัน ราคาสดผ่าน ccxt กับข้อมูลย้อนหลัง ต้องเปิดไม้เดียวกันที่ราคาเดียวกัน"""
     w, start, end = coins(), T0 + 1010 * HOUR, T0 + 1110 * HOUR
     mods = {"toy": strat(stop_pct=0.03)}
-    srv, feed = live(w, start)
+    srv, feed = live(w, start + 5000)                                 # ของจริงไม่เคยตื่นตรงต้นชั่วโมงเป๊ะ
     monkeypatch.setattr(feed, "members", lambda kind, t: sorted(w.data))
     replay, led = ReplayFeed(w, start), {}
     for name, f, tick in (("live", feed, srv), ("replay", replay, replay)):
@@ -121,11 +122,50 @@ def test_live_engine_makes_the_same_trades_as_replay(live, tmp_path, monkeypatch
             eng.step()
             tick.t += HOUR
         led[name] = eng.led
-    get = lambda x: {r["id"]: (r["entry_t"], r["status"], round(r["entry"], 9)) for r in x.rows("status IN ('open','closed')")}   # noqa: E731
+    get = lambda x: {r["id"]: (r["entry_t"] // HOUR, r["status"], round(r["entry"], 9)) for r in x.rows("status IN ('open','closed')")}   # noqa: E731
     a, b = get(led["live"]), get(led["replay"])
     assert a == b and len(a) > 8
-    nets = [(r["net"], led["replay"].rows("id=?", r["id"])[0]["net"]) for r in led["live"].rows("status='closed' AND why='ครบเวลา'")]
-    assert nets and all(x == pytest.approx(y, abs=1e-9) for x, y in nets)
+    nets = [(r["net"], led["replay"].rows("id=?", r["id"])[0]["net"]) for r in led["live"].rows("status='closed' AND why='ครบเวลา'")
+            if r["signal_t"] % (8 * HOUR)]                            # เข้าตรงเวลาจ่าย funding พอดี backtest คิดแบบเสียเปรียบไว้ก่อน จึงไม่เท่ากัน
+    assert len(nets) > 5 and all(x == pytest.approx(y, abs=1e-9) for x, y in nets)
+
+
+@pytest.mark.parametrize("lag, looks", [(0, (5,)), (40, (5, 20, 65)), (1 << 40, (5, 65, 130))], ids=["ประกาศทันที", "ประกาศช้า 40 วินาที", "ไม่ประกาศเลย"])
+def test_funding_due_at_the_very_moment_of_exit_is_paid(live, tmp_path, monkeypatch, lag, looks):
+    """ไม้ครบเวลาตรงชั่วโมงจ่าย funding พอดี: ตลาดประทับเวลาหลังชั่วโมงไม่กี่มิลลิวินาที และอาจประกาศช้า ต้องยังถูกนับเหมือน backtest"""
+    w, start, end = coins(), T0 + 1008 * HOUR, T0 + 1104 * HOUR
+    mods = {"toy": strat(every=8, hold=8, stop_pct=0.2)}
+    srv, feed = live(w, start)
+    monkeypatch.setattr(feed, "members", lambda kind, t: sorted(w.data))
+    monkeypatch.setattr(pe, "SPREAD_NEED", 1)
+    eng = pe.Engine(feed, Ledger(tmp_path / "live" / "p.db", 10_000), lambda: dict(mods), tmp_path / "live")
+    for hour in range(start, end + 1, HOUR):
+        for sec in looks:                                             # เครื่องเทรดดูตลาดหลังต้นชั่วโมงเสมอ ไม่เคยตรงพอดี
+            srv.t = hour + sec * 1000
+            srv.funding_lag = lag * 1000 if hour >= start + 48 * HOUR else 0
+            eng.step()
+    done = eng.led.rows("status='closed' AND due_t>=?", start + 48 * HOUR)
+    assert len(done) >= 10 and all(r["why"].startswith("ครบเวลา") and r["exit_t"] - r["due_t"] < 3 * 60_000 for r in done)
+    for r in done:
+        c = w.data[r["sym"]]
+        paid = funding_paid(r["d"], r["entry_t"], r["due_t"], c.ft, c.fr)
+        if lag > 1e6:
+            assert r["funding"] == 0 and "ขาดข้อมูล funding" in r["why"]       # รอ 2 นาทีแล้วไม่มา: ปิดไม้ แต่ต้องบอกว่าต้นทุนไม่ครบ
+        else:
+            assert paid and r["funding"] == pytest.approx(paid) and "ขาดข้อมูล" not in r["why"]
+
+
+def test_signals_wait_until_this_hours_funding_is_published(live):
+    """กลยุทธ์ที่ใช้ funding ต้องเห็นรอบที่เพิ่งจ่ายเหมือนใน backtest ถ้าตลาดยังไม่ประกาศ แท่งนี้ถือว่ายังมาไม่ครบ"""
+    w = coins()
+    srv, feed = live(w, T0 + 1111 * HOUR + 5000)
+    assert feed.candles("ETHUSDT").t[-1] + HOUR == T0 + 1111 * HOUR
+    srv.t, srv.funding_lag = T0 + 1112 * HOUR + 5000, 30_000                    # 1112 หาร 8 ลงตัว = เวลาจ่าย
+    with pytest.raises(Unpublished, match="ETHUSDT"):
+        feed.candles("ETHUSDT")
+    srv.t += 30_000
+    c = feed.candles("ETHUSDT")
+    assert c.t[-1] + HOUR == T0 + 1112 * HOUR == c.ft[-1]
 
 
 def test_exchange_error_reaches_the_engine_loop(live):

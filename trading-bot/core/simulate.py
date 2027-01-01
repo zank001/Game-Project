@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -116,6 +117,14 @@ def week_of(t_ms: int) -> int:
     return (t_ms // DAY + 3) // 7
 
 
+def sealed(start: float, equity: float, limit: float) -> float:
+    """ยอดต้นวัน (หรือต้นสัปดาห์) ที่ส่งให้กำแพงเทียบ พอขาดทุนถึงเพดานหนึ่งครั้งจะกลายเป็นอนันต์
+
+    กำแพงเห็นแค่ยอด ณ ตอนนั้น ถ้าส่งยอดเดิม พอพอร์ตเด้งกลับล็อกจะหลุดก่อนหมดวัน อนันต์ทำให้ล็อกค้างจนเริ่มวันใหม่
+    """
+    return math.inf if equity <= start * (1 - limit) + 1e-9 else start
+
+
 def portfolio(signals: list[Signal], data: dict[str, Candles], start: float = 10_000.0,
               slip_x: float = STRESS, delay: int = 0) -> Result:
     """จำลองทั้งพอร์ตตามเวลาจริง ทุกไม้ต้องผ่าน risk_wall.check เหมือนบอทตัวจริง
@@ -136,6 +145,10 @@ def portfolio(signals: list[Signal], data: dict[str, Candles], start: float = 10
 
     def refuse(why):
         refused[why] = refused.get(why, 0) + 1
+
+    def seal(equity):
+        nonlocal day0, week0
+        day0, week0 = sealed(day0, equity, risk_wall.DAY_LOSS_LOCK), sealed(week0, equity, risk_wall.WEEK_LOSS_LOCK)
 
     def close(pos, raw, t, why):
         nonlocal cash
@@ -164,6 +177,7 @@ def portfolio(signals: list[Signal], data: dict[str, Candles], start: float = 10
             day, day0 = T // DAY, equity
         if week_of(T) != week:
             week, week0 = week_of(T), equity
+        seal(equity)
 
         # 1) ปิดไม้ที่ครบเวลา หรือราคาเปิดกระโดดเลยจุดตัดไปแล้ว ณ ราคาเปิดของชั่วโมงนี้
         keep = []
@@ -195,6 +209,7 @@ def portfolio(signals: list[Signal], data: dict[str, Candles], start: float = 10
                 order = risk_wall.Order(s.strategy, s.behavior, s.sym, s.d, o, s.stop, FEE + slip, s.risk,
                                         spread=1.0, spread_median=1.0)
                 equity = equity_at("o", T)
+                seal(equity)
                 # peak = equity: แบบทดสอบไม่ใช้เบรก 5% (ดูคำอธิบายด้านบน) ข้ออื่นใช้ครบ
                 acct = risk_wall.Account(equity, equity, day0, week0,
                                          tuple(risk_wall.OpenRisk(p[0].behavior, p[0].risk, p[0].notional) for p in live))

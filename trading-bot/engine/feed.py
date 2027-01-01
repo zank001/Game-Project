@@ -15,10 +15,19 @@ import numpy as np
 
 from core import market
 from core.market import Candles
-from core.settings import DAY, HOUR
+from core.settings import DAY, HOUR, iso
 
 LOOKBACK = 1000                  # แท่งรายชั่วโมงที่กลยุทธ์มองเห็น (ราว 41 วัน)
 MINUTE = 60_000
+PUBLISH = 2 * MINUTE             # รอตลาดประกาศค่า funding ได้ไม่เกินนี้ แล้วเดินต่อเท่าที่มี
+
+
+class Unpublished(Exception):
+    """ถึงเวลาจ่าย funding แล้วแต่ตลาดยังไม่ประกาศ ปกติช้าไม่กี่วินาที ผู้เรียกเลือกเองว่าจะรอ หรือใช้เท่าที่มีใน `known`"""
+
+    def __init__(self, sym: str, due: int, known: tuple[np.ndarray, np.ndarray]):
+        super().__init__(f"ตลาดยังไม่ประกาศ funding ของ {sym} รอบ {iso(due)} UTC")
+        self.due, self.known = due, known
 
 
 @dataclass(frozen=True)
@@ -183,7 +192,10 @@ class LiveFeed:
         return np.array([[float(x[0]), *(float(x[k]) for k in (1, 2, 3, 4)), float(x[7])] for x in raw]).reshape(-1, 6)
 
     def candles(self, sym: str) -> Candles | None:
-        """แท่งรายชั่วโมงที่ปิดแล้ว (เก็บไว้ในหน่วยความจำ ขอเพิ่มเฉพาะแท่งใหม่)"""
+        """แท่งรายชั่วโมงที่ปิดแล้ว (เก็บไว้ในหน่วยความจำ ขอเพิ่มเฉพาะแท่งใหม่)
+
+        ค่า funding ของชั่วโมงที่เพิ่งปิดต้องมาด้วย เพราะใน backtest กลยุทธ์เห็น ถ้าตลาดยังไม่ประกาศ จะโยน Unpublished ให้รอรอบหน้า
+        """
         last_open = self.now() // HOUR * HOUR - HOUR
         old = self._cache.get(sym)
         if old is not None and old.t[-1] == last_open:
@@ -196,7 +208,12 @@ class LiveFeed:
         if old is not None:
             keep = old.t < k[0, 0]
             k = np.vstack([np.column_stack([x[keep] for x in (old.t, old.o, old.h, old.l, old.c, old.qv)]), k])[-LOOKBACK:]
-        ft, fr = self.funding(sym, int(k[0, 0]), self.now())
+        try:
+            ft, fr = self.funding(sym, int(k[0, 0]), int(k[-1, 0]) + HOUR)
+        except Unpublished as e:
+            if self.now() - e.due < PUBLISH:
+                raise
+            ft, fr = e.known
         new = market.make(sym, k[:, 0].astype(np.int64), *(k[:, j] for j in range(1, 6)), ft, fr)
         btc = new if sym == "BTCUSDT" else self.candles("BTCUSDT")
         if btc is None or btc.t[-1] < last_open:
@@ -226,14 +243,25 @@ class LiveFeed:
         return out
 
     def funding(self, sym: str, a: int, b: int) -> tuple[np.ndarray, np.ndarray]:
-        r = []
+        """ค่า funding ที่จ่ายในช่วง [a, b] ตลาดประทับเวลาหลังชั่วโมงจริงไม่กี่มิลลิวินาที จึงปัดลงเป็นวินาที
+
+        ไม่ส่ง endTime: ถ้าส่ง b ที่ตรงชั่วโมงพอดี ตลาดจะตัดรอบที่เพิ่งจ่ายทิ้ง และเห็นรอบหลัง b ทำให้รู้ว่ารอบไหนขาดจริง
+        """
+        rows, start = [], min(a, b - 2 * DAY)                    # ขอย้อนเพิ่ม เพื่อรู้ว่าเหรียญนี้จ่ายทุกกี่ชั่วโมง
         while True:                                              # บางเหรียญจ่ายทุกชั่วโมง จึงอาจเกินหนึ่งหน้า
-            page = self.fut.fapiPublicGetFundingRate({"symbol": sym, "startTime": a, "endTime": b, "limit": 1000})
-            r += page
+            page = self.fut.fapiPublicGetFundingRate({"symbol": sym, "startTime": start, "limit": 1000})
+            rows += page
             if len(page) < 1000:
                 break
-            a = int(page[-1]["fundingTime"]) + 1
-        return (np.array([int(x["fundingTime"]) // 1000 * 1000 for x in r], np.int64), np.array([float(x["fundingRate"]) for x in r]))
+            start = int(page[-1]["fundingTime"]) + 1
+        t = np.array([int(x["fundingTime"]) // 1000 * 1000 for x in rows], np.int64)
+        r = np.array([float(x["fundingRate"]) for x in rows])
+        inside = (t >= a) & (t <= b)
+        every = int(t[-1] - t[-2]) if len(t) > 1 else 8 * HOUR   # ทุกสัญญาจ่ายอย่างน้อยทุก 8 ชั่วโมง
+        due = (int(t[-1]) if len(t) else start) + every
+        if due <= b:
+            raise Unpublished(sym, due, (t[inside], r[inside]))
+        return t[inside], r[inside]
 
     def next_funding(self) -> dict[str, tuple[int, int, float]]:
         return {x["symbol"]: (int(x["time"]), int(x["nextFundingTime"]), float(x["lastFundingRate"] or 0))

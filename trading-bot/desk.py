@@ -120,7 +120,7 @@ def status() -> None:
         print(f"ไม้เปิดอยู่ {n['open']} ปิดแล้ว {n['closed']} ไม่ได้เข้า {n['skipped']}")
         for r in led.rows("status='open'"):
             print(f"  {r['strategy']} {r['sym']} {'ซื้อ' if r['d'] > 0 else 'ขาย'} ที่ {r['entry']:.8g} ตัดขาดทุน {r['stop']:.8g} ปิดไม่เกิน {local(r['due_t'])}")
-    print(report.quiet(led, now) or "เครื่องเทรดเดินอยู่")
+    print("\n".join([report.quiet(led, now) or "เครื่องเทรดเดินอยู่", *report.resting(led, now)]))
     live = [r["idea_id"] for r in report.winners(ROOT) if r["approved"].strip().lower() == "yes"]
     print("กลยุทธ์ที่คุณอนุมัติ: " + (", ".join(live) or "ยังไม่มี"))
     todo = report.decisions(now, ROOT, led)

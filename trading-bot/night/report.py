@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import csv
+import math
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -15,8 +16,10 @@ from pathlib import Path
 
 from core import events, ideas, passmarks
 from core.settings import DAY, ROOT, local, zone
+from core.simulate import week_of
 from engine.ledger import Ledger
 from engine.paper_engine import approved, words
+from risk import risk_wall
 from risk.risk_wall import flag_path, stop_flag_on
 
 MAX_DECISIONS = 3
@@ -56,6 +59,14 @@ def quiet(led: Ledger | None, now: int) -> str | None:
         return "เครื่องเทรดยังไม่เคยเดิน"
     gap = now - led.get("beat")
     return f"เครื่องเทรดหยุดเดินตั้งแต่ {local(led.get('beat'))}" if gap > QUIET_MS else None
+
+
+def resting(led: Ledger | None, now: int) -> list[str]:
+    """กำลังพักเปิดไม้ใหม่เพราะขาดทุนถึงเพดานของวันหรือสัปดาห์อยู่ไหม"""
+    if led is None:
+        return []
+    return [risk_wall.WHY[why] for k, number, why in (("day", now // DAY, "DAY_LOCK"), ("week", week_of(now), "WEEK_LOCK"))
+            if led.get(k) == number and math.isinf(led.get(f"{k}_start", 0))]
 
 
 def why_stopped(root: Path) -> str:
@@ -115,6 +126,7 @@ def review(now: int, root: Path = ROOT, led: Ledger | None = None) -> str:
         out.append(f"- **STOP.flag ทำงานอยู่**: {why_stopped(root)}")
     if q := quiet(led, now):
         out.append(f"- **{q}**")
+    out += [f"- **{x}**" for x in resting(led, now)]
     if led is None:
         return "\n".join(out) + "\n"
     ids = sorted({r["strategy"] for r in led.rows("status='closed'")})
