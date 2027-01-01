@@ -89,13 +89,14 @@ class Engine:
     def step(self) -> None:
         now = self.feed.now()
         quotes = self.feed.quotes()
-        self._stops(now)
+        blind = self._stops(now)
         equity = self._mark(now, quotes)
-        self._exits_now(now, quotes)
+        self._exits_now(now, quotes, blind)
         self._sample_spreads(now, quotes)
         self._listen(now)
         now, quotes = self.feed.now(), self.feed.quotes()              # การดึงแท่งอาจกินเวลาเป็นนาที จึงอ่านราคาใหม่ก่อนเข้าไม้
-        self._enter(now, quotes)
+        if not blind:                                                  # ยังไม่รู้ว่าไม้ไหนโดนตัดขาดทุนไปแล้ว ก็ยังไม่รู้ว่าเสี่ยงเพิ่มได้แค่ไหน
+            self._enter(now, quotes)
         self._imagine(now)
         self.led.put(beat=now, equity=equity)
         if self.dirty:
@@ -114,38 +115,57 @@ class Engine:
     def _close(self, r, raw: float, t: int, why: str) -> None:
         tr = self._as_trade(r)
         tr.exit_t, tr.why = t, why
-        ft, fr = self.feed.funding(r["sym"], tr.entry_t, t)
+        try:
+            ft, fr = self.feed.funding(r["sym"], tr.entry_t, t)
+        except Exception:
+            if not self.feed.gone(r["sym"]):
+                raise
+            ft, fr, tr.why = np.empty(0, np.int64), np.empty(0), why + " ขาดข้อมูล funding"
         settle(tr, r["entry_raw"], raw, r["used_slip"], ft, fr)
         tr.pnl = tr.net * tr.notional
         if self.led.close(r["id"], tr):
             self.dirty = True
-            log.info("ปิด %s %s สุทธิ %+.3f%% (%+.2f USDT)", r["id"], why, tr.net * 100, tr.pnl)
+            log.info("ปิด %s %s สุทธิ %+.3f%% (%+.2f USDT)", r["id"], tr.why, tr.net * 100, tr.pnl)
             self._review(r["strategy"], t)
 
-    def _stops(self, now: int) -> None:
-        """ไล่ทุกแท่งย่อยที่ปิดแล้วตั้งแต่รอบก่อน เหมือนคำสั่งตัดขาดทุนที่วางค้างไว้ในตลาด"""
+    def _stops(self, now: int) -> set[str]:
+        """ไล่ทุกแท่งย่อยที่ปิดแล้วตั้งแต่รอบก่อน เหมือนคำสั่งตัดขาดทุนที่วางค้างไว้ในตลาด คืนเลขไม้ที่เช็กไม่สำเร็จ"""
+        blind = set()
         for r in self.led.rows("status='open'"):
-            for t, o, h, l, _ in self.feed.bars(r["sym"], r["checked_t"]):
-                px = stop_fill(r["d"], r["stop"], o, h, l)
-                if px is not None:
-                    self._close(r, px, t, "ตัดขาดทุน")
-                    break
-                self.led.db.execute("UPDATE orders SET checked_t=? WHERE id=?", (t, r["id"]))
+            try:
+                for t, o, h, l, _ in self.feed.bars(r["sym"], r["checked_t"]):
+                    px = stop_fill(r["d"], r["stop"], o, h, l)
+                    if px is not None:
+                        self._close(r, px, t, "ตัดขาดทุน")
+                        break
+                    self.led.db.execute("UPDATE orders SET checked_t=? WHERE id=?", (t, r["id"]))
+            except Exception as e:                                     # ไม้หนึ่งมีปัญหา ต้องไม่ขวางจุดตัดขาดทุนของไม้อื่น
+                blind.add(r["id"])
+                log.error("เช็กจุดตัดของ %s ไม่ได้ รอบหน้าลองใหม่: %s: %s", r["id"], type(e).__name__, str(e)[:200])
+        return blind
 
-    def _exits_now(self, now: int, quotes: dict) -> None:
-        """ปิดที่ราคาปัจจุบัน: ครบเวลา หรือราคาเลยจุดตัดระหว่างแท่งที่ยังไม่ปิด ราคาค้างให้รอราคาสดก่อน"""
+    def _exits_now(self, now: int, quotes: dict, blind: set[str]) -> None:
+        """ปิดที่ราคาปัจจุบัน: ครบเวลา หรือราคาเลยจุดตัดระหว่างแท่งที่ยังไม่ปิด ราคาค้างให้รอราคาสดก่อน เว้นแต่เหรียญถูกถอดไปแล้ว"""
         for r in self.led.rows("status='open'"):
             q = quotes.get(r["sym"])
-            if q is None:
-                if (last := self.feed.last_price(r["sym"])) is not None:       # เหรียญถูกถอดออกจากตลาด
-                    self._close(r, last, now, "ข้อมูลหมด")
-            elif now - q.t > STALE_MS:
-                continue
-            elif now >= r["due_t"]:
-                late = (now - r["due_t"]) // 60_000
-                self._close(r, q.mid, now if late else r["due_t"], f"ครบเวลา (ช้า {late} นาที)" if late else "ครบเวลา")
-            elif (q.mid - r["stop"]) * r["d"] <= 0:
-                self._close(r, q.mid, now, "ตัดขาดทุน")
+            try:
+                if q is None or now - q.t > STALE_MS:
+                    if self.feed.gone(r["sym"]):
+                        self._close(r, self._final_price(r, r["id"] in blind), now, "ข้อมูลหมด")
+                elif now >= r["due_t"] and r["id"] not in blind:        # ยังไม่รู้ว่าโดนตัดไปก่อนหรือยัง ห้ามสรุปว่าอยู่จนครบเวลา
+                    late = (now - r["due_t"]) // 60_000
+                    self._close(r, q.mid, now if late else r["due_t"], f"ครบเวลา (ช้า {late} นาที)" if late else "ครบเวลา")
+                elif (q.mid - r["stop"]) * r["d"] <= 0:
+                    self._close(r, q.mid, now, "ตัดขาดทุน")
+            except Exception as e:
+                log.error("ปิด %s ไม่ได้ รอบหน้าลองใหม่: %s: %s", r["id"], type(e).__name__, str(e)[:200])
+
+    def _final_price(self, r, blind: bool) -> float:
+        """ราคาปิดของเหรียญที่ถูกถอด ส่วนที่ไม่รู้ให้คิดว่าโดนตัดขาดทุน ไม่เดาเข้าข้างตัวเอง"""
+        last = self.feed.last_price(r["sym"])
+        if last is None or blind and (last - r["stop"]) * r["d"] > 0:
+            return r["stop"]
+        return last
 
     # ---------- มูลค่าพอร์ตและเบรก ----------
 
@@ -187,10 +207,16 @@ class Engine:
         if closed <= heard:
             return
         self.mods = self.strategies()
-        since, n, late = max(heard, closed - CATCH_UP), 0, []
+        since, n, late, failed = max(heard, closed - CATCH_UP), 0, [], 0
         for mod in self.mods.values():
             for sym in self.feed.members(mod.UNIVERSE, closed):
-                c = self.feed.candles(sym)
+                try:
+                    c, failed = self.feed.candles(sym), 0
+                except Exception as e:                                 # เหรียญเดียวมีปัญหา ข้ามไปก่อน ติดกันสามเหรียญคือตลาดล่ม รอทั้งรอบ
+                    c, failed = None, failed + 1
+                    if failed == 3:
+                        raise
+                    log.warning("ขอแท่งของ %s ไม่ได้: %s: %s", sym, type(e).__name__, str(e)[:200])
                 if c is None or c.t[-1] + HOUR < closed:
                     late.append(sym)
                     continue
@@ -259,7 +285,13 @@ class Engine:
 
     def _imagine(self, now: int) -> None:
         for r in self.led.rows("status='skipped' AND why IS NULL AND signal_t+(hold+1)*?<=?", HOUR, now):
-            c = self.feed.candles(r["sym"])
+            try:
+                c = self.feed.candles(r["sym"])
+            except Exception:
+                if self.feed.gone(r["sym"]):
+                    self.led.imagine(r["id"], None, "ขาดข้อมูล")
+                    self.dirty = True
+                continue
             i = c.index(r["signal_t"] - HOUR) if c is not None else -1
             if i < 0 and c is not None and c.t[0] <= r["signal_t"]:
                 continue                                                # แท่งยังมาไม่ถึง รอบหน้าลองใหม่

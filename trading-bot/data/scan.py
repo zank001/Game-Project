@@ -132,7 +132,10 @@ def scan(feed, size: int = 30) -> dict:
     for s in top:
         q, c = quotes.get(s), None
         if q is not None and now - q.t <= FRESH_MS:
-            c = feed.candles(s)
+            try:
+                c = feed.candles(s)
+            except Exception:                                      # เหรียญเดียวมีปัญหา ไม่ทำให้ทั้งรอบเสีย ไปขึ้นรายชื่อที่ข้าม
+                pass
         if c is None or now - (int(c.t[-1]) + HOUR) > HOUR + FRESH_MS:
             old.append(s)
         else:
@@ -148,7 +151,7 @@ def scan(feed, size: int = 30) -> dict:
         else:
             found[label] = [asdict(x) for x in r]
     if old:
-        missing.append(f"ข้ามเพราะข้อมูลเก่าเกิน 10 นาที: {', '.join(old)}")
+        missing.append(f"ข้ามเพราะข้อมูลเก่าเกิน 10 นาทีหรือขอไม่ได้: {', '.join(old)}")
     dead: dict[str, list[str]] = {}
     for c in ideas.read(ideas.GRAVEYARD):
         dead.setdefault(c["behavior"], []).append(f"{c.id} (ตกด่าน {c['ตกด่าน']})")

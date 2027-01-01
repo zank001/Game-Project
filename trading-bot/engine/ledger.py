@@ -61,8 +61,9 @@ class Ledger:
         return json.loads(r["v"]) if r else default
 
     def put(self, **kv) -> None:
-        self.db.executemany("INSERT INTO state VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
-                            [(k, json.dumps(v)) for k, v in kv.items()])
+        """เขียนทุกค่าในคำสั่งเดียว ดับกลางคันก็ไม่เหลือค่าครึ่งๆ กลางๆ"""
+        self.db.execute(f"INSERT INTO state VALUES{','.join(['(?,?)'] * len(kv))} ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                        [x for k, v in kv.items() for x in (k, json.dumps(v))])
 
     def rows(self, where: str = "1", *args) -> list[sqlite3.Row]:
         return self.db.execute(f"SELECT * FROM orders WHERE {where} ORDER BY signal_t, rank, strategy, sym", args).fetchall()
@@ -102,9 +103,9 @@ class Ledger:
             self.put(cash=self.get("cash") + tr.pnl)
         return True
 
-    def imagine(self, oid: str, tr) -> None:
-        """ผลของไม้ที่ไม่ได้เข้า (ไม่มีเงินเกี่ยวข้อง) tr = None คือเข้าไม่ได้ตั้งแต่แรก"""
-        v = (tr.exit_t, tr.entry, tr.exit, tr.why, tr.move, tr.net) if tr else (0, None, None, "เข้าไม่ได้", None, None)
+    def imagine(self, oid: str, tr, why: str = "เข้าไม่ได้") -> None:
+        """ผลของไม้ที่ไม่ได้เข้า (ไม่มีเงินเกี่ยวข้อง) tr = None คือไม่มีผล เพราะ why"""
+        v = (tr.exit_t, tr.entry, tr.exit, tr.why, tr.move, tr.net) if tr else (0, None, None, why, None, None)
         self.db.execute("UPDATE orders SET exit_t=?, entry=?, exit=?, why=?, move=?, net=? WHERE id=? AND status='skipped'", (*v, oid))
 
     def _tx(self):

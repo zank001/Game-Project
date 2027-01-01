@@ -94,10 +94,14 @@ class ReplayFeed:
                 out[sym] = (self.t, int(c.ft[k]), float(c.fr[k - 1]))
         return out
 
+    def gone(self, sym: str) -> bool:
+        """เหรียญนี้เลิกซื้อขายแล้วหรือยัง"""
+        return self.t > self.w.data[sym].t[-1]
+
     def last_price(self, sym: str) -> float | None:
-        """ราคาสุดท้ายของเหรียญที่เลิกซื้อขายแล้ว (None = ยังซื้อขายอยู่)"""
-        c = self.w.data[sym]
-        return float(c.c[-1]) if self.t > c.t[-1] else None
+        """ราคาปิดล่าสุดที่รู้ (None = ไม่รู้) ใช้เมื่อตลาดไม่ส่งราคาเสนอ"""
+        c = self.candles(sym)
+        return float(c.c[-1]) if c is not None else None
 
 
 class LiveFeed:
@@ -114,7 +118,9 @@ class LiveFeed:
         self._rank: dict[int, list[str]] = {}
         self._quotes: dict[str, Quote] = {}
         self._quotes_at = 0.0
+        self._info: list[dict] = []
         self._alive: set[str] = set()
+        self._info_at = 0.0
 
     def now(self) -> int:
         """เวลาของตลาด ไม่ใช่เวลาเครื่อง (กันนาฬิกาเครื่องเพี้ยน)"""
@@ -127,11 +133,23 @@ class LiveFeed:
 
     # ---------- รายชื่อเหรียญ ----------
 
+    def _contracts(self) -> list[dict]:
+        """สัญญาทั้งหมดของตลาดพร้อมสถานะ ถามใหม่ไม่เกินทุก 10 นาที"""
+        if time.time() - self._info_at > 600:
+            self._info = self.fut.fapiPublicGetExchangeInfo()["symbols"]
+            self._alive = {s["symbol"] for s in self._info if s["status"] == "TRADING"}
+            self._info_at = time.time()
+        return self._info
+
+    def gone(self, sym: str) -> bool:
+        """เหรียญนี้ถูกถอดออกจากตลาดแล้วหรือยัง ถ้า BTC ก็หยุดด้วย แปลว่าตลาดปิดปรับปรุงทั้งกระดาน ไม่ใช่เหรียญถูกถอด"""
+        self._contracts()
+        return sym not in self._alive and "BTCUSDT" in self._alive
+
     def _tradable(self) -> list[str]:
         """สัญญา perpetual ของเหรียญจริงที่มีตลาด spot ด้วย (กติกาเดียวกับ data/build_universe.py)"""
         from data.build_universe import NOT_A_COIN, spot_name
-        info = self.fut.fapiPublicGetExchangeInfo()["symbols"]
-        self._alive = {s["symbol"] for s in info if s["status"] == "TRADING"}
+        info = self._contracts()
         spot = {s["symbol"] for s in self.spot.publicGetExchangeInfo()["symbols"] if s["status"] == "TRADING"}
         return [s["symbol"] for s in info
                 if s["status"] == "TRADING" and s["contractType"] == "PERPETUAL" and s["quoteAsset"] == "USDT"
@@ -153,10 +171,10 @@ class LiveFeed:
     def members(self, kind: str, t: int) -> list[str]:
         if kind == "majors":
             return ["BTCUSDT", "ETHUSDT"]
-        rank = self._month_rank(t - HOUR)
         if kind == "any":
             return sorted(self._tradable())
-        return rank[:{"liquid": self.size, "wide": 100}[kind]]
+        rank = self._month_rank(t - HOUR)[:{"liquid": self.size, "wide": 100}[kind]]
+        return [s for s in rank if not self.gone(s)]                  # อันดับคิดเดือนละครั้ง แต่เหรียญอาจถูกถอดกลางเดือน
 
     # ---------- ราคา ----------
 
@@ -222,9 +240,8 @@ class LiveFeed:
                 for x in self.fut.fapiPublicGetPremiumIndex() if int(x["nextFundingTime"])}
 
     def last_price(self, sym: str) -> float | None:
-        if not self._alive:
-            self._tradable()
-        if sym in self._alive:
-            return None
-        c = self.candles(sym)
+        try:
+            c = self.candles(sym)
+        except Exception:                                        # ตลาดไม่ให้แท่งของเหรียญที่ถอดแล้ว ใช้แท่งสุดท้ายที่เคยได้
+            c = self._cache.get(sym)
         return float(c.c[-1]) if c is not None else None

@@ -32,6 +32,8 @@ def test_exam_opens_once(tmp_path):
     book = tmp_path / "ledger.csv"
     permit = holdout.open_exam("idea-x", "b", "hash", 200, 1.3, ledger=book)
     holdout.check(permit)
+    with pytest.raises(holdout.HoldoutLocked):                       # ลอกข้อความบนใบจริงมาก็ใช้ไม่ได้
+        holdout.check(holdout.ExamPermit(permit.idea_id, permit.code_hash, permit.opened_utc))
     assert holdout.used("idea-x", book) and not holdout.used("idea-y", book)
     with pytest.raises(holdout.HoldoutLocked):
         holdout.open_exam("idea-x", "b", "hash", 200, 1.3, ledger=book)

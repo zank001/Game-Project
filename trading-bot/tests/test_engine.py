@@ -196,6 +196,83 @@ def test_slow_download_never_enters_on_the_price_from_before_it(desk):
     assert r["entry_t"] == feed.t and r["entry_raw"] == feed.quotes()["AAA"].mid
 
 
+# ---------- เหรียญถูกถอดออกจากตลาด ----------
+
+class Delisted(ReplayFeed):
+    """เหรียญ `dead` ถูกถอดเมื่อเวลา `at`: ไม่มีราคาเสนอ และตลาดไม่ยอมให้ข้อมูลของมันอีกเลย"""
+    dead, at = "BBB", 1 << 62
+
+    def _out(self, sym):
+        return sym == self.dead and self.t >= self.at
+
+    def _ask(self, name, sym, *a):
+        if self._out(sym):
+            raise RuntimeError("Invalid symbol.")
+        return getattr(super(), name)(sym, *a)
+
+    def gone(self, sym):
+        return self._out(sym) or super().gone(sym)
+
+    def quotes(self):
+        return {s: q for s, q in super().quotes().items() if not self._out(s)}
+
+    def candles(self, sym):
+        return self._ask("candles", sym)
+
+    def bars(self, sym, since):
+        return self._ask("bars", sym, since)
+
+    def funding(self, sym, a, b):
+        return self._ask("funding", sym, a, b)
+
+    def last_price(self, sym):
+        return None if self._out(sym) else super().last_price(sym)
+
+
+def test_one_delisted_coin_never_blocks_the_others(desk):
+    """BBB ถูกถอดขณะถืออยู่ จุดตัดขาดทุนของ CCC ต้องทำงาน สัญญาณใหม่ต้องยังถูกจด และ BBB ต้องไม่ค้างในพอร์ต"""
+    c = walk("CCC", seed=6, vol=0.002)
+    for x in (c.o, c.h, c.l, c.c):
+        x[243:] *= 0.9                                                       # ร่วงแรงตอนชั่วโมงที่ 243
+    feed = Delisted(World(walk("BBB", seed=5, vol=0.002), c), T0 + 200 * HOUR)
+    eng = desk(feed, {"toy": strat(every=10, hold=20, side=1)})
+    warm(feed, eng)
+    run(feed, eng, T0 + 241 * HOUR)
+    assert {r["sym"] for r in eng.led.rows("status='open'")} == {"BBB", "CCC"}
+    feed.at = T0 + 242 * HOUR
+    run(feed, eng, T0 + 262 * HOUR)
+    bbb, ccc = (eng.led.rows("sym=? AND status='closed'", s)[0] for s in ("BBB", "CCC"))
+    assert ccc["why"] == "ตัดขาดทุน" and ccc["exit_t"] == T0 + 243 * HOUR
+    assert bbb["why"].startswith("ข้อมูลหมด") and bbb["exit_t"] == feed.at
+    assert bbb["move"] == pytest.approx(bbb["stop"] / bbb["entry_raw"] - 1)   # ไม่รู้ราคาสุดท้าย จึงคิดว่าโดนตัดขาดทุน ไม่เดาเข้าข้างตัวเอง
+    assert {(r["sym"], r["signal_t"]) for r in eng.led.rows("signal_t>?", feed.at)} == {("CCC", T0 + h * HOUR) for h in (250, 260)}
+    assert eng.led.get("beat") == feed.t - HOUR
+
+
+def test_trades_wait_when_the_stop_check_fails(desk):
+    """ตลาดไม่ตอบเรื่องแท่งย่อย: ห้ามปิดตามเวลาโดยไม่รู้ว่าโดนตัดขาดทุนไปแล้วหรือยัง และห้ามเปิดไม้ใหม่ พอตลาดกลับมาค่อยทำต่อ"""
+    class Mute(ReplayFeed):
+        mute = False
+
+        def bars(self, sym, since):
+            if self.mute:
+                raise RuntimeError("Too many requests")
+            return super().bars(sym, since)
+
+    feed = Mute(World(walk("AAA", seed=5, vol=0.002)), T0 + 200 * HOUR)
+    eng = desk(feed, {"toy": strat(every=10, hold=5, side=1)})
+    warm(feed, eng)
+    eng.step()                                                                # ชั่วโมงที่ 230 มีสัญญาณ เปิดไม้แรก ครบเวลาชั่วโมงที่ 235
+    first = eng.led.rows("status='open'")[0]
+    feed.mute = True
+    feed.t = T0 + 240 * HOUR                                                  # ครบเวลาไปแล้ว และมีสัญญาณใหม่รออยู่
+    eng.step()
+    assert eng.led.rows("id=?", first["id"])[0]["status"] == "open" and not eng.led.rows("status='open' AND id!=?", first["id"])
+    feed.mute = False
+    eng.step()
+    assert eng.led.rows("id=?", first["id"])[0]["status"] == "closed" and eng.led.rows("status='open' AND id!=?", first["id"])
+
+
 # ---------- สัญญาณซ้ำ / หมดอายุ / ไม่ได้อนุมัติ ----------
 
 def test_duplicate_signals_make_one_order(desk):

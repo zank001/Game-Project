@@ -83,14 +83,28 @@ def test_minute_bars_cover_a_long_sleep(live):
     assert feed.bars("BTCUSDT", srv.t) == []
 
 
-def test_delisted_coin_reports_its_last_price(live):
+@pytest.mark.parametrize("forgets", [False, True])
+def test_coin_delisted_mid_month_is_noticed_within_minutes(live, monkeypatch, forgets):
+    """ตลาดถอดเหรียญกลางเดือน: ต้องรู้เองภายใน 10 นาที เลิกฟังสัญญาณของมัน และยังบอกราคาสุดท้ายได้"""
     w = coins()
     srv, feed = live(w, T0 + 1100 * HOUR)
-    assert feed.last_price("SOLUSDT") is None
+    clock = [1_000_000.0]
+    monkeypatch.setattr("engine.feed.time.time", lambda: clock[0])
+    assert "SOLUSDT" in feed.members("liquid", srv.t) and not feed.gone("SOLUSDT")
+    last = feed.candles("SOLUSDT").c[-1]
     srv.halted.add("SOLUSDT")
-    feed._tradable()
-    assert "SOLUSDT" not in feed.quotes()
-    assert feed.last_price("SOLUSDT") == pytest.approx(w.data["SOLUSDT"].c[1099])
+    srv.forgets = forgets
+    clock[0] += 601
+    assert "SOLUSDT" not in feed.quotes() and feed.gone("SOLUSDT") and not feed.gone("BTCUSDT")
+    assert feed.members("liquid", srv.t) == ["BTCUSDT", "ETHUSDT"]
+    assert feed.last_price("SOLUSDT") == pytest.approx(last) == pytest.approx(w.data["SOLUSDT"].c[1099])
+
+
+def test_exchange_maintenance_is_not_a_delisting(live):
+    """ตลาดปิดปรับปรุงทั้งกระดาน ไม่ใช่เหรียญถูกถอด ห้ามปิดไม้ทั้งพอร์ต"""
+    srv, feed = live(coins(), T0 + 1100 * HOUR)
+    srv.halted |= set(srv.w.data)
+    assert not any(feed.gone(s) for s in srv.w.data)
 
 
 def test_live_engine_makes_the_same_trades_as_replay(live, tmp_path, monkeypatch):

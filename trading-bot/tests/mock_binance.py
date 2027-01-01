@@ -20,6 +20,7 @@ class MockBinance(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.w, self.t, self.calls, self.fail = world, t, [], None
         self.halted: set[str] = set()                   # เหรียญที่ถูกถอดออกจากตลาด
+        self.forgets = False                            # ตลาดไม่ให้แท่งของเหรียญที่ถูกถอดแล้วด้วย
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def exchange(self):
@@ -45,6 +46,8 @@ class Handler(BaseHTTPRequestHandler):
         srv.calls.append(u.path)
         if srv.fail and srv.fail in u.path:
             return self._send({"code": -1003, "msg": "Too many requests"}, 503)
+        if srv.forgets and dict(parse_qsl(u.query)).get("symbol") in srv.halted:
+            return self._send({"code": -1121, "msg": "Invalid symbol."}, 400)
         fn = {"/fapi/v1/time": self.time, "/fapi/v1/exchangeInfo": self.info, "/api/v3/exchangeInfo": self.info,
               "/fapi/v1/klines": self.klines, "/fapi/v1/ticker/bookTicker": self.book,
               "/fapi/v1/fundingRate": self.funding, "/fapi/v1/premiumIndex": self.premium}.get(u.path)
