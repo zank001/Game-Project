@@ -176,6 +176,37 @@ def test_speaks_the_format_claude_code_expects(box):
     assert "ขวาง" in (box / "logs" / "claude.log").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("folder", ["trading-bot", "."])
+def test_installed_settings_really_call_the_guard(box, folder):
+    """รันคำสั่งใน settings.json ตัวจริงผ่านเชลล์ แบบเดียวกับที่ Claude Code ทำ ทั้งตอนเปิดจากโฟลเดอร์บอทและจากชั้นบนของ repo"""
+    real = (REAL if folder == "trading-bot" else REAL.parent) / ".claude" / "settings.json"
+    if not real.exists():
+        pytest.skip("มีเฉพาะโฟลเดอร์บอท ไม่มีชั้นบนของ repo")
+    cfg, at = json.loads(real.read_text(encoding="utf-8")), "" if folder == "trading-bot" else "/trading-bot"
+
+    def call(when, tool, command):
+        group, = (g for g in cfg["hooks"][when] if tool in g["matcher"].split("|"))
+        e = {"hook_event_name": when, "tool_name": tool, "tool_input": {"command": command}, "cwd": str(box), "tool_use_id": "s1"}
+        return subprocess.run(group["hooks"][0]["command"], shell=True, input=json.dumps(e).encode(), capture_output=True, env={**os.environ, "CLAUDE_PROJECT_DIR": str(box.parent / folder)})
+
+    assert {f"Edit({at}/risk/**)", f"Edit({at}/STOP.flag)", f"Read({at + '/' if at else ''}.env)"} <= set(cfg["permissions"]["deny"])
+    for tool in ("Bash", "Monitor"):
+        assert b'"deny"' in call("PreToolUse", tool, "rm STOP.flag").stdout
+    for when in ("PreToolUse", "PostToolUse"):
+        r = call(when, "Bash", "ls")
+        assert (r.returncode, r.stdout) == (0, b""), r.stderr.decode()
+
+    src = box / ".claude" / "hooks" / "guard.py"
+    was = src.read_bytes()
+    src.unlink()
+    broken = call("PreToolUse", "Bash", "ls")
+    src.write_bytes(was)
+    if at:                                                       # ชั้นบนมีงานอื่นด้วย ยามพังจึงเตือนแต่ไม่หยุดงาน
+        assert broken.returncode == 0 and "ตัวล็อกของบอทจึงไม่ทำงาน" in json.loads(broken.stdout)["systemMessage"]
+    else:                                                        # ในโฟลเดอร์บอท ยามพังแปลว่าหยุดทุกคำสั่ง
+        assert broken.returncode == 2 and "หยุดไว้ก่อน" in broken.stderr.decode()
+
+
 def test_flag_comes_back_if_a_script_slipped_past_the_guard(box):
     e = {"tool_name": "Bash", "tool_input": {"command": "python cleanup.py"}, "cwd": str(box), "tool_use_id": "t1"}
     hook(box, "pre", {**e, "hook_event_name": "PreToolUse"})

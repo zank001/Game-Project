@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Read(/trading-bot/.env)",
+      "Read(/trading-bot/.env.*)",
+      "Edit(/trading-bot/.env)",
+      "Edit(/trading-bot/risk/**)",
+      "Edit(/trading-bot/STOP.flag)",
+      "Bash(rm *trading-bot/STOP.flag*)",
+      "Edit(/trading-bot/core/passmarks.py)",
+      "Edit(/trading-bot/.claude/settings.json)",
+      "Edit(/trading-bot/.claude/hooks/**)",
+      "Edit(/.claude/settings.json)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Monitor|Read|Edit|Write|NotebookEdit|Grep|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/trading-bot/.claude/hooks/guard.py\" pre || python \"$CLAUDE_PROJECT_DIR/trading-bot/.claude/hooks/guard.py\" pre || echo '{\"systemMessage\": \"ยามของ trading-bot ทำงานไม่ได้ ตัวล็อกของบอทจึงไม่ทำงานตอนนี้\"}'",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Monitor|Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/trading-bot/.claude/hooks/guard.py\" post || python \"$CLAUDE_PROJECT_DIR/trading-bot/.claude/hooks/guard.py\" post || true",
+            "timeout": 20
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|PowerShell|Monitor|Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/trading-bot/.claude/hooks/guard.py\" post || python \"$CLAUDE_PROJECT_DIR/trading-bot/.claude/hooks/guard.py\" post || true",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}
