@@ -289,9 +289,36 @@ def test_losing_counted_trials_is_reported(box):
     t.write_bytes(was)
 
 
-def test_losing_the_memory_is_reported(box):
-    told = during(box, lambda: shutil.rmtree(box / "state" / "guard"))
-    assert "state/guard" in told
+@pytest.mark.parametrize("how", ["ลบ", "เสีย"])
+def test_losing_the_memory_is_reported(box, how):
+    """ความจำเสียต้องไม่ทำให้ยามล้ม เพราะยามล้มแปลว่า Claude ทำอะไรต่อไม่ได้เลย"""
+    def act():
+        for p in (box / "state" / "guard").iterdir():
+            if p.is_file():
+                p.unlink() if how == "ลบ" else p.write_bytes(b"junk")
+    assert "state/guard" in during(box, act)
+    (box / "state" / "guard" / "last").write_bytes(b"junk")
+    assert during(box, lambda: None) == ""
+
+
+def test_failing_to_restore_is_never_silent(box):
+    """คืนไฟล์ไม่ได้ (เช่น ดิสก์เต็ม) แย่กว่าไม่มียาม ถ้าไม่มีใครรู้"""
+    p, aside = box / "risk" / "risk_wall.py", box / "state" / "guard" / "reverted"
+    was = p.read_bytes()
+    shutil.rmtree(aside, ignore_errors=True)
+    aside.parent.mkdir(parents=True, exist_ok=True)
+    aside.write_text("ไฟล์ขวางที่ของโฟลเดอร์", encoding="utf-8")
+    told = during(box, lambda: p.write_text("loose\n", encoding="utf-8"))
+    aside.unlink()
+    p.write_bytes(was)
+    during(box, lambda: None)
+    assert "ไม่สำเร็จ" in told and "git status" in told
+
+
+def test_code_that_only_mentions_sealed_data_is_pointed_to_the_edit_tool(guard, box):
+    """เหตุผลที่บอกต้องพาไปทางที่ถูก ไม่ใช่ชวนให้หาทางอ้อม"""
+    code = "python - <<'EOF'\np = 'data/download.py'\nopen(p, 'w').write('data/history/hidden')\nEOF"
+    assert "Edit" in ask(guard, box, "Bash", {"command": code})
 
 
 @pytest.fixture

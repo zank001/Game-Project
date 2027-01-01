@@ -245,7 +245,7 @@ def peeks(code: str) -> str | None:
 def scan_code(code: str, red: bool) -> None:
     """โค้ดที่ส่งให้ python -c หรือ heredoc"""
     if why := peeks(code):
-        raise Deny(why)
+        raise Deny(why + " (ถ้าแค่จะแก้โค้ดที่เอ่ยถึงมัน ให้ใช้ Edit)")
     if m := SAVES.search(code):
         raise Deny(f"โค้ดนี้เขียนทับ {m[0].split('(', 1)[1].strip(' f' + chr(34) + chr(39))} ซึ่งโปรแกรมหรือเจ้าของเท่านั้นที่เขียนได้")
     if ORDERS.search(code):
@@ -397,8 +397,12 @@ def memo(e: dict) -> Path:
     return MEMORY / (re.sub(r"\W", "", e.get("tool_use_id") or "one") + ".memo")
 
 
-def recall(p: Path) -> dict:
-    return json.loads(zlib.decompress(base64.b64decode(p.read_bytes())))
+def recall(p: Path) -> dict | None:
+    """ภาพที่จำไว้ None คือไม่มีหรือเสีย"""
+    try:
+        return json.loads(zlib.decompress(base64.b64decode(p.read_bytes())))
+    except (OSError, ValueError, zlib.error):
+        return None
 
 
 def receipts() -> str:
@@ -427,14 +431,11 @@ def others() -> list[tuple[Path, dict]]:
     """ภาพของคำสั่งอื่นที่ยังวิ่งอยู่ ภาพที่ค้างเกินเวลาคือคำสั่งที่ไม่เคยรันหรือไม่จบ ลบทิ้ง"""
     out = []
     for q in MEMORY.glob("*.memo"):
-        try:
-            m = recall(q)
-        except (OSError, ValueError, zlib.error):                # คำสั่งนั้นเพิ่งจบพอดี
-            continue
-        if time.time() - m["at"] > LONGEST:
-            q.unlink(missing_ok=True)
-        else:
+        m = recall(q)
+        if m and time.time() - m["at"] <= LONGEST:
             out.append((q, m))
+        elif m:
+            q.unlink(missing_ok=True)
     return out
 
 
@@ -461,8 +462,8 @@ def pre(e: dict) -> None:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}}))
     elif e.get("tool_name") in ("Bash", "PowerShell"):
         others()                                                 # ลบภาพที่ค้างจากคำสั่งที่ไม่เคยรัน
-        now = snapshot()
-        moved = [c[0] for c in changes(recall(LAST), now)] if LAST.exists() else []
+        now, last = snapshot(), recall(LAST)
+        moved = [c[0] for c in changes(last, now)] if last else []
         remember(memo(e), now)
         remember(LAST, now)
         if moved:
@@ -546,12 +547,12 @@ def say(event: str, told: list[str], loud: list[str] | None = None) -> None:
 
 def post(e: dict) -> None:
     failed, told = e.get("hook_event_name") == "PostToolUseFailure", []
-    p = memo(e)
-    if e.get("tool_name") in ("Bash", "PowerShell") and not p.exists():
+    was = recall(memo(e))
+    if e.get("tool_name") in ("Bash", "PowerShell") and not was:
         told.append("ภาพที่ยามจำไว้ใน state/guard หายไประหว่างคำสั่งนี้ จึงบอกไม่ได้ว่าไฟล์ที่ล็อกไว้ถูกแก้ไหม ให้ดู git status แล้วรายงานเจ้าของ")
     elif e.get("tool_name") in ("Bash", "PowerShell"):
-        was, now = recall(p), snapshot()
-        p.unlink(missing_ok=True)
+        now = snapshot()
+        memo(e).unlink(missing_ok=True)
         told += undo(was, now)
         remember(LAST, snapshot())
         if now["rows"] < was["rows"]:
@@ -568,4 +569,10 @@ def post(e: dict) -> None:
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
-    (pre if sys.argv[1:] == ["pre"] else post)(event)
+    if sys.argv[1:] == ["pre"]:
+        pre(event)                                               # ล้มตรงนี้ settings.json หยุดคำสั่งให้
+    else:
+        try:
+            post(event)
+        except Exception as x:                                   # คำสั่งรันไปแล้ว หยุดไม่ทัน จึงต้องบอกให้รู้
+            say(event.get("hook_event_name") or "PostToolUse", [f"ยามตรวจหลังคำสั่งไม่สำเร็จ ({type(x).__name__}: {x}) ไฟล์ที่ล็อกไว้อาจไม่ถูกคืน ให้ดู git status แล้วรายงานเจ้าของก่อนทำต่อ"])
