@@ -8,7 +8,7 @@
 | ที่ไหน | เหมาะกับ | ข้อจำกัด |
 |---|---|---|
 | Claude Code Desktop → Scheduled tasks บนเครื่องเดียวกับที่รัน `desk.py run` (แนะนำ) | ทุกงาน | เครื่องต้องเปิดอยู่ |
-| `/schedule` ใน Claude Code (รันบนคลาวด์) | งานที่ 3 และ 4 | ได้ไฟล์จาก GitHub เท่านั้น ไม่เห็นเงินจำลองและ log ในเครื่องคุณ อ่านราคาสดไม่ได้เพราะ Binance ปฏิเสธเครื่องคลาวด์นี้ (ลองแล้ว 1 ม.ค. 2027) ต้องดาวน์โหลดราคาย้อนหลังใหม่ทุกครั้ง และส่งผลกลับมาเป็น branch |
+| `/schedule` ใน Claude Code (รันบนคลาวด์) | งานที่ 3 และ 4 | ได้ไฟล์จาก GitHub เท่านั้น ไม่เห็นเงินจำลองและ log ในเครื่องคุณ อ่านราคาสดไม่ได้เพราะ Binance ปฏิเสธเครื่องคลาวด์นี้ (ลองแล้ว 1 ม.ค. 2027) ต้องติดตั้งไลบรารีและดาวน์โหลดราคาย้อนหลังใหม่ทุกครั้ง และส่งผลกลับมาเป็น branch โฟลเดอร์ `trading-bot` ต้องอยู่ใน branch หลักบน GitHub ก่อน |
 
 เวลาเป็นเวลากรุงเทพ ใน `/schedule` ให้ใส่ `CRON_TZ=Asia/Bangkok` นำหน้า ไม่อย่างนั้นระบบอ่านเป็น UTC
 
@@ -38,6 +38,7 @@
 
 ```
 ทำงานในโฟลเดอร์ trading-bot อ่าน trading-bot/CLAUDE.md ก่อน ถ้ามี trading-bot/STOP.flag ให้หยุดทันทีและรายงาน
+ถ้าเครื่องนี้ยังไม่มีไลบรารี ให้รัน pip install -r requirements.txt ก่อน
 รับบทนักวิจัยตาม trading-bot/.claude/agents/researcher.md เสนอไอเดีย 3 ใบพอดี จากช่องว่างในบันทึกเท่านั้น
 1. อ่าน ideas/graveyard.md, reports/trials.csv, reports/lab.md, reports/paper_trades.csv และ reports/skipped.csv ไฟล์ไหนไม่มีให้เขียนว่าขาดข้อมูล
 2. แต่ละใบต้องมีครบทุกช่องใน core/ideas.py (REQUIRED) บวกช่อง score, เกิดจากบันทึก (ชื่อไฟล์และแถวที่ใช้) และ ไม่ใช่ตัวเดิมเพราะ (ต่างจากไอเดียที่ตายแล้วตัวที่ใกล้ที่สุดอย่างไร) ช่อง behavior ใช้คำใน core/behaviors.py ช่อง ต่อยอดจาก ใส่ชื่อทุกไอเดียที่ผลของมันทำให้คิดใบนี้ขึ้น
@@ -50,7 +51,7 @@
 
 ```
 ทำงานในโฟลเดอร์ trading-bot อ่าน trading-bot/CLAUDE.md ก่อน ถ้ามี trading-bot/STOP.flag ให้หยุดทันทีและรายงาน
-ถ้าไม่มีโฟลเดอร์ data/history/research ให้รัน python data/download.py ก่อน
+ถ้าเครื่องนี้ยังไม่มีไลบรารี ให้รัน pip install -r requirements.txt ก่อน และถ้าไม่มีโฟลเดอร์ data/history/research ให้รัน python data/download.py ก่อน
 1. ให้ agent ฝ่ายค้าน (trading-bot/.claude/agents/redteam.md) ให้คะแนนสาเหตุกับจังหวะของทุกใบ โดยอ่านการ์ดจาก python desk.py blind ซึ่งซ่อนคะแนนเดิม เก็บที่ reports/scores_raw/<วันที่>_redteam.json ส่วนคะแนนของนักวิจัยอยู่ในช่อง score ของการ์ด เก็บที่ <วันที่>_lead.json
 2. รัน python lab/score.py <lead.json> <redteam.json> แล้ว python lab/napkin.py <id> เฉพาะใบที่ได้ 9 ขึ้นไป
 3. ใบที่ผ่าน ให้นักวิจัยเขียน strategies/<id>.py แล้ว python lab/lab.py lock <id>, python lab/lab.py test <id> และ python backtest/backtest.py --research <id>
