@@ -29,6 +29,7 @@ class Candles:
     ok: np.ndarray                      # มีการซื้อขายจริงในชั่วโมงนั้นไหม
     ft: np.ndarray = field(default_factory=lambda: np.empty(0, np.int64))   # เวลาจ่าย funding
     fr: np.ndarray = field(default_factory=lambda: np.empty(0))             # อัตราที่จ่ายจริง
+    btc: np.ndarray = field(default_factory=lambda: np.empty(0))            # ราคาปิดของ BTC ในชั่วโมงเดียวกัน (NaN = ไม่มี)
 
     def __len__(self) -> int:
         return len(self.t)
@@ -45,7 +46,17 @@ class Candles:
         n = i + 1
         m = self.ft <= self.t[i] + HOUR
         return Candles(self.sym, self.t[:n], self.o[:n], self.h[:n], self.l[:n], self.c[:n],
-                       self.qv[:n], self.ok[:n], self.ft[m], self.fr[m])
+                       self.qv[:n], self.ok[:n], self.ft[m], self.fr[m], self.btc[:n])
+
+
+def beside(c: Candles, btc: Candles | None) -> Candles:
+    """วางราคาปิดของ BTC ไว้ข้างแท่งของเหรียญนี้ ชั่วโมงต่อชั่วโมง"""
+    c.btc = np.full(len(c), np.nan)
+    if btc is not None and len(btc) and len(c):
+        k = (c.t - btc.t[0]) // HOUR
+        hit = (k >= 0) & (k < len(btc))
+        c.btc[hit] = btc.c[k[hit]]
+    return c
 
 
 def make(sym, t, o, h, l, c, qv, ft=None, fr=None) -> Candles:

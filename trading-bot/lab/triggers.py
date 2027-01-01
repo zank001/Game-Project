@@ -197,6 +197,39 @@ def quiet_fade(c: Candles) -> np.ndarray:
         return _dir(quiet & (move <= -1.5 * usual), quiet & (move >= 1.5 * usual))
 
 
+# ---------- รอบ 3 2027-01-01: เลือกจากแรงซื้อขายที่ถูกบังคับและงานวิจัยที่วัดในคริปโตโดยตรง ----------
+
+ETF_START = {"BTCUSDT": 1_704_931_200_000, "ETHUSDT": 1_721_692_800_000}      # วันแรกที่ ETF ซื้อขายในสหรัฐ: 2024-01-11, 2024-07-23
+
+
+def fix_fade(c: Candles) -> np.ndarray:
+    """จบช่วงคิดราคาอ้างอิงของ ETF (15:00-16:00 นิวยอร์ก): สวนทางราคาที่ถูกดัน >= 0.3 เท่าของปกติในชั่วโมงนั้น"""
+    if c.sym not in ETF_START:
+        return np.zeros(len(c), np.int8)
+    hour, trading = events.new_york(c.t + HOUR)
+    at = trading & (hour == 16) & (c.t >= ETF_START[c.sym])
+    with np.errstate(invalid="ignore", divide="ignore"):
+        push = (c.c - c.o) / ta.shift(ta.atr(c.h, c.l, c.c), 1)
+        return _dir(at & (push <= -0.3), at & (push >= 0.3))
+
+
+def crowd_crack(c: Candles) -> np.ndarray:
+    """คนซื้อด้วยเงินกู้แน่นเกินไป: funding >= +0.05% ต่อ 8 ชม. แล้วราคาเริ่มร่วง >= 2 เท่าของปกติใน 8 ชม.: ขาย"""
+    f = _funding_8h(c)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        move = (c.c - ta.shift(c.c, 8)) / ta.shift(ta.atr(c.h, c.l, c.c), 8)
+        return _dir(np.zeros(len(c), bool), (f >= 0.0005) & (move <= -2))
+
+
+def slow_coin(c: Candles) -> np.ndarray:
+    """BTC วิ่ง >= 5 เท่าของการขยับต่อชั่วโมงทั่วไปภายใน 4 ชม. แต่เหรียญนี้ตามไม่ถึงหนึ่งในสี่: ตามทิศ BTC"""
+    with np.errstate(invalid="ignore", divide="ignore"):
+        usual = ta.shift(ta.mean(np.abs(c.btc / ta.shift(c.btc, 1) - 1), 168), 4)
+        lead, own = c.btc / ta.shift(c.btc, 4) - 1, c.c / ta.shift(c.c, 4) - 1
+        up, dn = lead >= 5 * usual, lead <= -5 * usual
+        return _dir(ta.first_in(up, 4) & (own < lead / 4), ta.first_in(dn, 4) & (own > lead / 4))
+
+
 TRIGGERS: dict[str, Trigger] = {
     "liq-flush": Trigger(liq_flush, "liquid", 12),
     "short-squeeze": Trigger(short_squeeze, "liquid", 16),
@@ -212,4 +245,7 @@ TRIGGERS: dict[str, Trigger] = {
     "failed-break": Trigger(failed_break, "liquid", 12, learned_from="breakout-run"),
     "day-push": Trigger(day_push, "liquid", 8),
     "quiet-fade": Trigger(quiet_fade, "wide", 24),
+    "fix-fade": Trigger(fix_fade, "majors", 8),
+    "crowd-crack": Trigger(crowd_crack, "liquid", 16),
+    "slow-coin": Trigger(slow_coin, "liquid", 8),
 }

@@ -16,6 +16,8 @@ class World:
         with ThreadPoolExecutor(4) as ex:
             got = ex.map(lambda s: market.load(s, permit, zones), market.coins())
         self.data: dict[str, Candles] = {c.sym: c for c in got if c is not None and len(c) > 1}
+        for c in self.data.values():
+            market.beside(c, self.data.get("BTCUSDT"))
         self.top = Universe(self.data, 100)               # เรียงอันดับไว้แล้ว 30 อันดับแรก = ส่วนหัวของรายชื่อ
         self._usd: dict[str, np.ndarray] = {}
 

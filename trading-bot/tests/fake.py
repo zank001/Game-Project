@@ -23,6 +23,8 @@ def walk(sym, n=24 * 40, seed=0, vol=0.01, usd=50e6, t0=T0):
 class World:
     def __init__(self, *coins):
         self.data = {c.sym: c for c in coins}
+        for c in coins:
+            market.beside(c, self.data.get("BTCUSDT"))
 
     def allowed(self, kind, c):
         return c.ok.copy()

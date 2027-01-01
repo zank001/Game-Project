@@ -64,7 +64,7 @@ class ReplayFeed:
             return None
         a = max(0, n - LOOKBACK)
         m = (c.ft >= c.t[a]) & (c.ft <= self.t)
-        return Candles(sym, *(x[a:n] for x in (c.t, c.o, c.h, c.l, c.c, c.qv, c.ok)), c.ft[m], c.fr[m])
+        return Candles(sym, *(x[a:n] for x in (c.t, c.o, c.h, c.l, c.c, c.qv, c.ok)), c.ft[m], c.fr[m], c.btc[a:n])
 
     def quotes(self) -> dict[str, Quote]:
         out = {}
@@ -179,7 +179,11 @@ class LiveFeed:
             keep = old.t < k[0, 0]
             k = np.vstack([np.column_stack([x[keep] for x in (old.t, old.o, old.h, old.l, old.c, old.qv)]), k])[-LOOKBACK:]
         ft, fr = self.funding(sym, int(k[0, 0]), self.now())
-        self._cache[sym] = market.make(sym, k[:, 0].astype(np.int64), *(k[:, j] for j in range(1, 6)), ft, fr)
+        new = market.make(sym, k[:, 0].astype(np.int64), *(k[:, j] for j in range(1, 6)), ft, fr)
+        btc = new if sym == "BTCUSDT" else self.candles("BTCUSDT")
+        if btc is None or btc.t[-1] < last_open:
+            return old                                           # แท่งของ BTC ยังมาไม่ถึง รอบหน้าลองใหม่
+        self._cache[sym] = market.beside(new, btc)
         return self._cache[sym]
 
     def quotes(self) -> dict[str, Quote]:
