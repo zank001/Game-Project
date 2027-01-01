@@ -1,0 +1,13 @@
+utc,idea_id,behavior,stage,zone,verdict,n,detail,settings,code_hash
+2027-01-01 16:17,liq-flush,liquidation,score,-,ผ่าน,0,"{""lead"": 9, ""redteam"": 9, ""cause"": [2, 2], ""timing"": [2, 2], ""history"": 3, ""room"": 2}",{},
+2027-01-01 16:17,short-squeeze,funding,score,-,ผ่าน,0,"{""lead"": 10, ""redteam"": 9, ""cause"": [2, 1], ""timing"": [2, 2], ""history"": 3, ""room"": 3}",{},
+2027-01-01 16:17,weekend-fade,weekend,score,-,ผ่าน,0,"{""lead"": 11, ""redteam"": 9, ""cause"": [2, 1], ""timing"": [3, 2], ""history"": 3, ""room"": 3}",{},
+2027-01-01 16:17,round-sweep,round_number,score,-,ตก,0,"{""lead"": 8, ""redteam"": 8, ""cause"": [1, 1], ""timing"": [2, 2], ""history"": 3, ""room"": 2}",{},
+2027-01-01 16:17,ny-drive,session_open,score,-,ตก,0,"{""lead"": 10, ""redteam"": 8, ""cause"": [2, 1], ""timing"": [3, 2], ""history"": 3, ""room"": 2}",{},
+2027-01-01 16:17,unlock-eve,token_unlock,score,-,ตก,0,"{""lead"": 9, ""redteam"": 7, ""cause"": [2, 1], ""timing"": [3, 2], ""history"": 2, ""room"": 2}",{},
+2027-01-01 16:17,listing-break,listing,score,-,ผ่าน,0,"{""lead"": 10, ""redteam"": 9, ""cause"": [2, 1], ""timing"": [2, 2], ""history"": 3, ""room"": 3}",{},
+2027-01-01 16:17,breakout-run,trend,score,-,ผ่าน,0,"{""lead"": 9, ""redteam"": 9, ""cause"": [2, 2], ""timing"": [2, 2], ""history"": 3, ""room"": 2}",{},
+2027-01-01 16:17,pump-fade,attention,score,-,ผ่าน,0,"{""lead"": 10, ""redteam"": 9, ""cause"": [2, 1], ""timing"": [2, 2], ""history"": 3, ""room"": 3}",{},
+2027-01-01 16:17,expiry-revert,options_expiry,score,-,ตก,0,"{""lead"": 9, ""redteam"": 7, ""cause"": [2, 1], ""timing"": [3, 2], ""history"": 2, ""room"": 2}",{},
+2027-01-01 16:17,us-night,time_of_day,score,-,ตก,0,"{""lead"": 8, ""redteam"": 8, ""cause"": [1, 1], ""timing"": [3, 3], ""history"": 3, ""room"": 1}",{},
+2027-01-01 16:17,fomc-eve,macro_calendar,score,-,ตก,0,"{""lead"": 8, ""redteam"": 8, ""cause"": [1, 1], ""timing"": [3, 3], ""history"": 1, ""room"": 3}",{},

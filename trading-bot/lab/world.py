@@ -22,11 +22,7 @@ class World:
     def usd(self, sym: str) -> np.ndarray:
         """มูลค่าซื้อขายต่อวัน (เฉลี่ย 7 วันล่าสุด) ของทุกแท่ง"""
         if sym not in self._usd:
-            c = self.data[sym]
-            v = market.daily_usd(c)
-            seen = np.maximum(1, np.minimum(np.arange(1, len(c) + 1), 168))
-            early = np.cumsum(c.qv) / seen * 24            # เหรียญใหม่ที่ยังไม่ครบ 7 วัน ใช้เท่าที่มี
-            self._usd[sym] = np.where(np.isnan(v), early, v)
+            self._usd[sym] = market.daily_usd(self.data[sym])
         return self._usd[sym]
 
     def allowed(self, kind: str, c: Candles) -> np.ndarray:

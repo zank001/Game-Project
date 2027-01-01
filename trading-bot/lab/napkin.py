@@ -1,0 +1,142 @@
+"""ด่าน 2: napkin test เช็กเร็วก่อนลงแรงเขียนกลยุทธ์ ทดสอบได้ครั้งเดียวต่อไอเดีย
+
+  เหตุการณ์  20 ครั้งล่าสุดในห้องวิจัย (วันละหนึ่ง เลือกเหรียญที่หนาแน่นสุดของวันนั้น)
+  เทียบกับ   20 ช่วงธรรมดา: เหรียญเดียวกัน วันเดียวกันของสัปดาห์ ชั่วโมงเดียวกัน ห่างไม่เกิน 8 สัปดาห์ และไม่มีเหตุการณ์ใกล้ 48 ชม.
+  ผ่านเมื่อ   ขยับถูกทาง >= 12 จาก 20, ค่ากลางหลังหักต้นทุนเป็นบวก และชนะช่วงธรรมดา
+
+ด่านนี้หยาบโดยตั้งใจ: เหรียญโยนหัวก้อยถูก >= 12 จาก 20 ได้ราว 25% ของเวลา ด่านถัดไปถึงจะเข้ม
+
+ใช้:  python lab/napkin.py <id> [<id> ...]     หรือ --all
+"""
+from __future__ import annotations
+
+import sys
+import zlib
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from core import ideas, passmarks, trials  # noqa: E402
+from core.costs import funding_paid, round_trip  # noqa: E402
+from core.settings import DAY, HOUR, iso  # noqa: E402
+from lab.facts import events_of  # noqa: E402
+from lab.triggers import TRIGGERS  # noqa: E402
+from lab.world import World  # noqa: E402
+from risk.risk_wall import stop_flag_on  # noqa: E402
+
+REPORT = ROOT / "reports" / "napkin.md"
+WEEK = 168
+
+
+def outcome(w: World, sym: str, i: int, d: int, hold: int) -> tuple[float, float]:
+    """(ขยับไปทางที่ทำนาย, ผลหลังหักค่าธรรมเนียม slippage 3 เท่า และ funding) เข้าแท่งถัดไป"""
+    c, e = w.data[sym], i + 1
+    move = d * (c.o[e + hold] / c.o[e] - 1)
+    return move, move - round_trip(w.usd(sym)[i]) - funding_paid(d, int(c.t[e]), int(c.t[e + hold]), c.ft, c.fr)
+
+
+def pick_events(w: World, trig) -> list[tuple]:
+    """วันละหนึ่งเหตุการณ์ เหรียญที่หนาแน่นสุด ใหม่สุดก่อน"""
+    best: dict[int, tuple] = {}
+    for ev in events_of(w, trig):
+        t, _, sym, i, _ = ev
+        usd = w.usd(sym)[i]
+        if t // DAY not in best or usd > best[t // DAY][0]:
+            best[t // DAY] = (usd, ev)
+    return [best[k][1] for k in sorted(best, reverse=True)]
+
+
+def ordinary(w: World, trig, sym: str, i: int, busy: np.ndarray, rng) -> int | None:
+    """หาช่วงธรรมดาที่หน้าตาคล้ายกันหนึ่งช่วง"""
+    c = w.data[sym]
+    for weeks in (8, 26):
+        opts = []
+        for k in range(1, weeks + 1):
+            for j in (i - k * WEEK, i + k * WEEK):
+                if j < 168 or j + 1 + trig.hold >= len(c) or not (c.ok[j] and c.ok[j + 1]):
+                    continue
+                if len(busy) and np.abs(busy - j).min() <= 48:
+                    continue
+                opts.append(j)
+        if opts:
+            return int(rng.choice(opts))
+    return None
+
+
+def run(w: World, idea_id: str) -> dict:
+    trig = TRIGGERS[idea_id]
+    rng = np.random.default_rng(zlib.crc32(idea_id.encode()))      # สุ่มแบบตายตัว รันซ้ำได้ผลเดิม
+    rows, busy = [], {}
+    for t, _, sym, i, d in pick_events(w, trig):
+        if sym not in busy:
+            busy[sym] = np.flatnonzero(trig.find(w.data[sym]) != 0)
+        j = ordinary(w, trig, sym, i, busy[sym], rng)
+        if j is None:
+            continue
+        move, net = outcome(w, sym, i, d, trig.hold)
+        _, base = outcome(w, sym, j, d, trig.hold)
+        rows.append({"t": t, "sym": sym, "d": d, "move": move, "net": net,
+                     "t0": int(w.data[sym].t[j]) + HOUR, "base": base})
+        if len(rows) == passmarks.NAPKIN_EVENTS:
+            break
+    right = sum(r["move"] > 0 for r in rows)
+    med, base = (float(np.median([r[k] for r in rows])) if rows else 0.0 for k in ("net", "base"))
+    fails = []
+    if len(rows) < passmarks.NAPKIN_EVENTS:
+        fails.append(f"มีเหตุการณ์แค่ {len(rows)}")
+    if right < passmarks.NAPKIN_RIGHT:
+        fails.append(f"ถูกทาง {right}/{len(rows)} ต้องอย่างน้อย {passmarks.NAPKIN_RIGHT}")
+    if med <= 0:
+        fails.append(f"ค่ากลางหลังหักต้นทุน {med:+.2%} ไม่เป็นบวก")
+    if med <= base:
+        fails.append(f"ไม่ชนะช่วงธรรมดา ({base:+.2%})")
+    return {"rows": rows, "right": right, "median": med, "ordinary": base, "fails": fails}
+
+
+def table(idea_id: str, r: dict) -> str:
+    out = [f"\n## {idea_id}: {'ผ่าน' if not r['fails'] else 'ตก'}\n",
+           f"ถูกทาง {r['right']}/{len(r['rows'])} · ค่ากลางหลังหักต้นทุน {r['median']:+.2%} · ช่วงธรรมดา {r['ordinary']:+.2%}"]
+    if r["fails"]:
+        out.append("ตกเพราะ: " + "; ".join(r["fails"]))
+    out += ["", "| เวลา (UTC) | เหรียญ | ทำนาย | ขยับถูกทาง | หลังหักต้นทุน | ช่วงธรรมดาที่เทียบ | ผลช่วงธรรมดา |", "|---|---|---|---|---|---|---|"]
+    out += [f"| {iso(x['t'])} | {x['sym']} | {'ขึ้น' if x['d'] > 0 else 'ลง'} | {x['move']:+.2%} | {x['net']:+.2%} | {iso(x['t0'])} | {x['base']:+.2%} |"
+            for x in r["rows"]]
+    return "\n".join(out) + "\n"
+
+
+def main(ids: list[str]) -> None:
+    if stop_flag_on(ROOT):
+        raise SystemExit("มี STOP.flag หยุดงานวิจัยทั้งหมด")
+    cards = {c.id: c for c in ideas.read(ideas.INBOX)}
+    if ids == ["--all"]:
+        ids = [k for k, c in cards.items() if c["status"].startswith("scored")]
+    for k in ids:
+        if k not in cards or not cards[k]["status"].startswith("scored"):
+            raise SystemExit(f"{k} ยังไม่ผ่านการให้คะแนน")
+        if trials.last(k, "napkin"):
+            raise SystemExit(f"{k} เคยทำ napkin test แล้ว ทดสอบได้ครั้งเดียว")
+    w = World()
+    for k in ids:
+        r = run(w, k)
+        ok = not r["fails"]
+        trials.log(k, cards[k]["behavior"], "napkin", "research", "ผ่าน" if ok else "ตก", len(r["rows"]),
+                   {"right": r["right"], "median_net": round(r["median"], 6), "ordinary": round(r["ordinary"], 6)},
+                   hash_=trials.code_hash(ROOT / "lab" / "triggers.py"))
+        head = "" if REPORT.exists() else "# Napkin test: 20 เหตุการณ์ล่าสุดเทียบ 20 ช่วงธรรมดา\n"
+        with REPORT.open("a", encoding="utf-8") as f:
+            f.write(head + table(k, r))
+        line = f"ถูกทาง {r['right']}/{len(r['rows'])}, ค่ากลางสุทธิ {r['median']:+.2%}, ช่วงธรรมดา {r['ordinary']:+.2%}"
+        if ok:
+            ideas.promote(cards[k], ideas.INBOX, ideas.SURVIVORS, napkin=line, status="survivor")
+        else:
+            ideas.bury(cards[k], "napkin test", "; ".join(r["fails"]))
+        print(f"{'ผ่าน' if ok else 'ตก  '} {k:15} {line}" + ("" if ok else f"   <- {'; '.join(r['fails'])}"))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        raise SystemExit(__doc__)
+    main(sys.argv[1:])

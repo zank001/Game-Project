@@ -41,7 +41,7 @@ WHY = {
     "TOTAL_CAP": "ความเสี่ยงของทุกไม้รวมกันจะเกิน 1.5%",
     "WIDE_SPREAD": "สเปรดกว้างเกิน 3 เท่าของค่ากลาง 7 วัน",
     "NO_SPREAD": "ไม่มีข้อมูลสเปรดพอจะตัดสิน จึงไม่เข้า",
-    "BAD_STOP": "ไม่มีจุดตัดขาดทุน หรือจุดตัดอยู่ผิดฝั่ง",
+    "BAD_STOP": "ไม่มีจุดตัดขาดทุน จุดตัดอยู่ผิดฝั่ง หรือไม่รู้ต้นทุน",
     "NO_ROOM": "เงินที่เหลือไม่พอเปิดไม้โดยไม่กู้",
 }
 
@@ -124,7 +124,7 @@ def check(order: Order, acct: Account) -> Decision:
         bad.append("WIDE_SPREAD")
 
     gap = (order.entry - order.stop) * order.direction
-    if order.direction not in (1, -1) or not order.entry > 0 or not order.stop > 0 or not gap > 0:
+    if order.direction not in (1, -1) or not order.entry > 0 or not order.stop > 0 or not gap > 0 or not order.cost_per_side >= 0:
         bad.append("BAD_STOP")
         return Decision(False, 0.0, 0.0, 0.0, tuple(bad))
 
@@ -132,10 +132,11 @@ def check(order: Order, acct: Account) -> Decision:
     loss_per_unit = gap + (order.entry + order.stop) * order.cost_per_side
     qty = max(0.0, order.risk) * acct.equity / loss_per_unit
     room = acct.equity - sum(o.notional for o in acct.open)
-    if qty * order.entry > room:                     # ไม่กู้: ลดขนาดลงให้พอดีเงินที่เหลือ
-        qty = max(0.0, room) / order.entry
+    need = order.entry * (1 + order.cost_per_side)   # เงินที่ต้องใช้ต่อหน่วย รวมต้นทุนขาเข้า
+    if qty * need > room:                            # ไม่กู้: ลดขนาดลงให้พอดีเงินที่เหลือ
+        qty = max(0.0, room) / need
     notional = qty * order.entry
-    if notional < MIN_NOTIONAL:
+    if not notional >= MIN_NOTIONAL:                 # เขียนแบบนี้ ค่าที่คำนวณไม่ได้ (NaN) จึงไม่ผ่านด้วย
         bad.append("NO_ROOM")
     if bad:
         return Decision(False, 0.0, 0.0, 0.0, tuple(bad))

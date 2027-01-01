@@ -1,0 +1,330 @@
+"""เครื่องเทรดเงินจำลอง 24/7: โค้ดล้วน ไม่มี AI ไม่มีคำสั่งซื้อขายจริง
+
+  python engine/paper_engine.py            เดินเครื่องกับราคาสด
+  python engine/paper_engine.py --once     ทำหนึ่งรอบแล้วจบ
+
+แต่ละรอบทำตามลำดับนี้เสมอ
+  1. จุดตัดขาดทุน     เช็กทุกแท่งย่อยตั้งแต่รอบก่อน (หลับไปนานแค่ไหนก็ไล่ย้อนให้ครบ)
+  2. ตีมูลค่าพอร์ต     เริ่มวัน/สัปดาห์ใหม่ ถ้าต่ำกว่าจุดสูงสุด 5% สร้าง STOP.flag
+  3. ปิดไม้ที่ครบเวลา หรือราคาปัจจุบันเลยจุดตัดแล้ว
+  4. แท่งชั่วโมงใหม่ปิด  จดทุกสัญญาณของกลยุทธ์ที่เจ้าของอนุมัติ
+  5. เข้าไม้           เฉพาะสัญญาณสด ราคาสด และผ่านกำแพงความเสี่ยง ที่เหลือลง skipped.csv
+  6. คิดผลของไม้ที่ไม่ได้เข้า  ด้วยต้นทุนเดียวกัน เพื่อรู้ว่าการข้ามนั้นคุ้มไหม
+STOP.flag หยุดแค่ข้อ 5 จุดตัดขาดทุนและการปิดตามเวลาทำงานเสมอ
+"""
+from __future__ import annotations
+
+import csv
+import fcntl
+import logging
+import sys
+import time
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import numpy as np  # noqa: E402
+
+from core import market, passmarks  # noqa: E402
+from core.costs import FEE  # noqa: E402
+from core.settings import DAY, HOUR, config, iso  # noqa: E402
+from core.simulate import Signal, Trade, floating, run_trade, settle, stop_fill, week_of  # noqa: E402
+from engine.ledger import Ledger  # noqa: E402
+from lab import strategy  # noqa: E402
+from risk import risk_wall  # noqa: E402
+
+log = logging.getLogger("engine")
+STALE_MS = 60_000                 # ราคาเก่ากว่านี้ ห้ามเปิดไม้ใหม่
+SPREAD_EVERY = HOUR // 2          # เก็บสเปรดของทุกเหรียญทุกครึ่งชั่วโมง
+SPREAD_NEED = 24                  # ต้องมีอย่างน้อย 24 ตัวอย่าง (12 ชั่วโมง) ก่อนเปิดไม้แรก
+CATCH_UP = 7 * DAY                # เปิดเครื่องหลังหลับนาน ไล่จดสัญญาณย้อนหลังไม่เกินนี้
+CANDLE_GRACE = 5 * 60_000         # รอแท่งที่ตลาดส่งช้าได้ไม่เกินนี้ แล้วเดินต่อโดยไม่มีเหรียญนั้น
+
+WORDS = {
+    "EXPIRED": "เห็นช้าเกินเวลาเข้า ไม่ไล่ราคา", "STALE": "ราคาเก่าเกิน 60 วินาทีจนหมดเวลาเข้า",
+    "PAUSED": "กลยุทธ์ถูกพักเพราะผลจริงไม่ตรงคำทำนาย", "NOT_APPROVED": "เจ้าของถอนอนุมัติ หรือโค้ดถูกแก้",
+    "HOLDING": "ถือเหรียญนี้อยู่แล้ว", "PAST_STOP": "ราคาเลยจุดตัดขาดทุนไปแล้ว",
+    **risk_wall.WHY,
+}
+
+
+def words(reason: str) -> str:
+    return "; ".join(WORDS.get(r, r) for r in reason.split(",") if r)
+
+
+def approved(root: Path = ROOT) -> dict[str, object]:
+    """กลยุทธ์ที่เจ้าของเขียน approved=yes และโค้ดยังเป็นตัวเดียวกับตอนที่ผ่านทดสอบ"""
+    p = root / "reports" / "winners.csv"
+    if not p.exists():
+        return {}
+    out = {}
+    with p.open(encoding="utf-8-sig") as f:
+        for r in csv.DictReader(f):
+            if r["approved"].strip().lower() != "yes":
+                continue
+            try:
+                if strategy.fingerprint(r["idea_id"]) != r["code_hash"]:
+                    raise strategy.RuleError("โค้ดไม่ตรงกับตอนที่ผ่านทดสอบ")
+                out[r["idea_id"]] = strategy.verify(r["idea_id"])
+            except (strategy.RuleError, OSError) as e:
+                log.error("ไม่เดินเครื่อง %s: %s", r["idea_id"], e)
+    return out
+
+
+class Engine:
+    def __init__(self, feed, ledger: Ledger, strategies, root: Path = ROOT, slip_x: float = 1.0, entry_window: int | None = None):
+        """strategies = ฟังก์ชันที่คืน {id: โมดูล} ถูกเรียกใหม่ทุกชั่วโมง เจ้าของอนุมัติหรือถอนเมื่อไรก็มีผลทันที"""
+        self.feed, self.led, self.strategies, self.root, self.slip_x = feed, ledger, strategies, root, slip_x
+        self.window = entry_window or config()["engine"]["entry_window_minutes"] * 60_000
+        self.mods = strategies()
+        self.dirty = True                                              # เปิดเครื่องใหม่ทุกครั้ง สร้างไฟล์รายงานใหม่จากสมุดบัญชี
+        for sid in {r["strategy"] for r in ledger.rows("status='closed'")}:
+            self._review(sid, feed.now())                              # เผื่อเครื่องดับก่อนรีวิวครั้งล่าสุด
+
+    # ---------- หนึ่งรอบ ----------
+
+    def step(self) -> None:
+        now = self.feed.now()
+        quotes = self.feed.quotes()
+        self._stops(now)
+        equity = self._mark(now, quotes)
+        self._exits_now(now, quotes)
+        self._sample_spreads(now, quotes)
+        self._listen(now)
+        self._enter(now, quotes)
+        self._imagine(now)
+        self.led.put(beat=now, equity=equity)
+        if self.dirty:
+            self.led.export(self.root / "reports", words)
+            self.dirty = False
+
+    # ---------- ออก (ทำงานเสมอ) ----------
+
+    def _as_trade(self, r) -> Trade:
+        return Trade(r["strategy"], r["behavior"], r["sym"], r["d"], r["signal_t"], r["entry_t"], r["entry"], r["stop"],
+                     notional=r["notional"], risk=r["used_risk"])
+
+    def _close(self, r, raw: float, t: int, why: str) -> None:
+        tr = self._as_trade(r)
+        tr.exit_t, tr.why = t, why
+        ft, fr = self.feed.funding(r["sym"], tr.entry_t, t)
+        settle(tr, r["entry_raw"], raw, r["used_slip"], ft, fr)
+        tr.pnl = tr.net * tr.notional
+        if self.led.close(r["id"], tr):
+            self.dirty = True
+            log.info("ปิด %s %s สุทธิ %+.3f%% (%+.2f USDT)", r["id"], why, tr.net * 100, tr.pnl)
+            self._review(r["strategy"], t)
+
+    def _stops(self, now: int) -> None:
+        """ไล่ทุกแท่งย่อยที่ปิดแล้วตั้งแต่รอบก่อน เหมือนคำสั่งตัดขาดทุนที่วางค้างไว้ในตลาด"""
+        for r in self.led.rows("status='open'"):
+            for t, o, h, l, _ in self.feed.bars(r["sym"], r["checked_t"]):
+                px = stop_fill(r["d"], r["stop"], o, h, l)
+                if px is not None:
+                    self._close(r, px, t, "ตัดขาดทุน")
+                    break
+                self.led.db.execute("UPDATE orders SET checked_t=? WHERE id=?", (t, r["id"]))
+
+    def _exits_now(self, now: int, quotes: dict) -> None:
+        """ปิดที่ราคาปัจจุบัน: ครบเวลา หรือราคาเลยจุดตัดระหว่างแท่งที่ยังไม่ปิด ราคาค้างให้รอราคาสดก่อน"""
+        for r in self.led.rows("status='open'"):
+            q = quotes.get(r["sym"])
+            if q is None:
+                if (last := self.feed.last_price(r["sym"])) is not None:       # เหรียญถูกถอดออกจากตลาด
+                    self._close(r, last, now, "ข้อมูลหมด")
+            elif now - q.t > STALE_MS:
+                continue
+            elif now >= r["due_t"]:
+                late = (now - r["due_t"]) // 60_000
+                self._close(r, q.mid, now if late else r["due_t"], f"ครบเวลา (ช้า {late} นาที)" if late else "ครบเวลา")
+            elif (q.mid - r["stop"]) * r["d"] <= 0:
+                self._close(r, q.mid, now, "ตัดขาดทุน")
+
+    # ---------- มูลค่าพอร์ตและเบรก ----------
+
+    def _equity(self, quotes: dict) -> float:
+        total = self.led.get("cash")
+        for r in self.led.rows("status='open'"):
+            q = quotes.get(r["sym"])
+            px = q.mid if q else self.feed.last_price(r["sym"]) or r["entry_raw"]
+            total += floating(self._as_trade(r), px)
+        return total
+
+    def _mark(self, now: int, quotes: dict) -> float:
+        eq, s = self._equity(quotes), {}
+        if now // DAY != self.led.get("day"):
+            s.update(day=now // DAY, day_start=eq)
+        if week_of(now) != self.led.get("week"):
+            s.update(week=week_of(now), week_start=eq)
+        peak = max(self.led.get("peak"), eq)
+        self.led.put(peak=peak, **s)
+        if now // HOUR != (self.led.get("equity_t") or 0) // HOUR:
+            self.led.db.execute("INSERT OR REPLACE INTO equity VALUES(?,?,?)", (now, eq, self.led.get("cash")))
+            self.led.put(equity_t=now)
+        if risk_wall.must_stop(eq, peak) and not risk_wall.stop_flag_on(self.root):
+            risk_wall.raise_stop_flag(self.root, f"พอร์ต {eq:,.2f} ต่ำกว่าจุดสูงสุด {peak:,.2f} ครบ 5%", iso(now))
+            log.critical("สร้าง STOP.flag: พอร์ต %.2f จุดสูงสุด %.2f", eq, peak)
+        return eq
+
+    def _sample_spreads(self, now: int, quotes: dict) -> None:
+        if now - (self.led.get("spread_t") or 0) >= SPREAD_EVERY:
+            self.led.add_spreads(now, {s: q for s, q in quotes.items() if now - q.t <= STALE_MS})
+            self.led.put(spread_t=now)
+
+    # ---------- สัญญาณ ----------
+
+    def _listen(self, now: int) -> None:
+        """แท่งชั่วโมงใหม่ปิดแล้ว: จดทุกสัญญาณ รวมสัญญาณที่เกิดระหว่างบอทหลับ"""
+        closed = now // HOUR * HOUR
+        heard = self.led.get("heard") or closed - HOUR
+        if closed <= heard:
+            return
+        self.mods = self.strategies()
+        since, n, late = max(heard, closed - CATCH_UP), 0, []
+        for mod in self.mods.values():
+            for sym in self.feed.members(mod.UNIVERSE, closed):
+                c = self.feed.candles(sym)
+                if c is None or c.t[-1] + HOUR < closed:
+                    late.append(sym)
+                    continue
+                d, stop = mod.signals(c)
+                usd = market.daily_usd(c)
+                for i in np.flatnonzero((d != 0) & c.ok & (c.t + HOUR > since) & (c.t + HOUR <= closed)):
+                    n += self.led.hear(strategy.signal_at(mod, c, i, d[i], stop[i], usd[i]))
+        if n:
+            self.dirty = True
+            log.info("แท่งปิด %s ได้ %d สัญญาณ", iso(closed), n)
+        if late and now - closed < CANDLE_GRACE:                       # แท่งล่าสุดยังมาไม่ครบ รอบหน้าลองใหม่ ไม่ข้ามสัญญาณ
+            return
+        if late:
+            log.warning("แท่ง %s ขาดข้อมูล: %s", iso(closed), ", ".join(sorted(set(late))))
+        self.led.put(heard=closed)
+
+    def _skip(self, r, reason: str) -> None:
+        self.led.skip(r["id"], reason)
+        self.dirty = True
+        log.info("ข้าม %s: %s", r["id"], words(reason))
+
+    # ---------- เข้า ----------
+
+    def _enter(self, now: int, quotes: dict) -> None:
+        for r in self.led.rows("status='pending'"):
+            flag = risk_wall.stop_flag_on(self.root)
+            q = quotes.get(r["sym"])
+            fresh = q is not None and now - q.t <= STALE_MS
+            if flag:
+                self._skip(r, "STOP_FLAG")
+            elif r["strategy"] not in self.mods:
+                self._skip(r, "NOT_APPROVED")
+            elif self.led.get(f"paused:{r['strategy']}"):
+                self._skip(r, "PAUSED")
+            elif now - r["signal_t"] > self.window:
+                self._skip(r, "EXPIRED" if fresh else "STALE")
+            elif not fresh:
+                log.warning("ราคา %s เก่าเกิน 60 วินาที รอราคาสด", r["sym"])
+            elif self.led.rows("status='open' AND strategy=? AND sym=?", r["strategy"], r["sym"]):
+                self._skip(r, "HOLDING")
+            elif (q.mid - r["stop"]) * r["d"] <= 0:
+                self._skip(r, "PAST_STOP")
+            else:
+                self._try_open(r, q, now, quotes)
+
+    def _try_open(self, r, q, now: int, quotes: dict) -> None:
+        slip = max(q.spread / 2, r["slip"] * self.slip_x)
+        order = risk_wall.Order(r["strategy"], r["behavior"], r["sym"], r["d"], q.mid, r["stop"], FEE + slip, r["risk"],
+                                q.spread, self.led.spread_median(r["sym"], now, SPREAD_NEED))
+        acct = risk_wall.Account(
+            self._equity(quotes), self.led.get("peak"), self.led.get("day_start"), self.led.get("week_start"),
+            tuple(risk_wall.OpenRisk(o["behavior"], o["used_risk"], o["notional"]) for o in self.led.rows("status='open'")),
+            risk_wall.stop_flag_on(self.root))
+        v = risk_wall.check(order, acct)
+        if not v.allowed:
+            risk_wall.log_refusal(self.root / "reports" / "risk.log", iso(now), order, v)
+            self._skip(r, ",".join(v.reasons))
+            return
+        fill = q.mid * (1 + r["d"] * slip)
+        if self.led.open(r["id"], entry_t=now, entry_raw=q.mid, entry=fill, used_slip=slip, notional=v.qty * fill,
+                         used_risk=v.risk, due_t=r["signal_t"] + r["hold"] * HOUR, checked_t=now // 60_000 * 60_000):
+            self.dirty = True
+            log.info("เปิด %s %s ที่ %.8g ขนาด %.0f USDT เสี่ยง %.2f%%", r["id"], "ซื้อ" if r["d"] > 0 else "ขาย", fill, v.qty * fill, v.risk * 100)
+
+    # ---------- เรียนรู้จากไม้ที่ไม่ได้เข้า และพักกลยุทธ์ที่ไม่ตรงคำทำนาย ----------
+
+    def _imagine(self, now: int) -> None:
+        for r in self.led.rows("status='skipped' AND why IS NULL AND signal_t+(hold+1)*?<=?", HOUR, now):
+            c = self.feed.candles(r["sym"])
+            i = c.index(r["signal_t"] - HOUR) if c is not None else -1
+            if i < 0 and c is not None and c.t[0] <= r["signal_t"]:
+                continue                                                # แท่งยังมาไม่ถึง รอบหน้าลองใหม่
+            s = Signal(r["strategy"], r["behavior"], r["sym"], i, r["signal_t"], r["d"], r["stop"], r["hold"], r["slip"], r["risk"])
+            self.led.imagine(r["id"], run_trade(c, s, self.slip_x) if i >= 0 else None)
+            self.dirty = True
+
+    def _review(self, sid: str, now: int) -> None:
+        """ทุก 20 ไม้ที่ปิด: ถูกทางไม่ถึงครึ่ง และเฉลี่ยขาดทุน = พัก พร้อมเก็บหลักฐาน"""
+        every = passmarks.REVIEW_EVERY
+        done = sorted(self.led.rows("status='closed' AND strategy=?", sid), key=lambda r: (r["exit_t"], r["id"]))
+        n = len(done) // every * every
+        if not n or self.led.db.execute("SELECT 1 FROM reviews WHERE strategy=? AND n=?", (sid, n)).fetchone():
+            return
+        last = done[n - every:n]
+        right, avg = sum(r["move"] > 0 for r in last), float(np.mean([r["net"] for r in last]))
+        pause = right < every / 2 and avg < 0
+        if pause:
+            self.led.put(**{f"paused:{sid}": True})
+        self.led.db.execute("INSERT INTO reviews VALUES(?,?,?,?,?,?)", (sid, n, now, right, avg, int(pause)))
+        path = self.root / "reports" / "reviews.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"- {iso(now)} UTC **{sid}** ครบ {n} ไม้: {every} ไม้ล่าสุดถูกทาง {right} เฉลี่ยสุทธิ {avg:+.3%} -> "
+                    f"{'**พัก** รอเจ้าของตัดสินใจ' if pause else 'เดินต่อ'}\n")
+        log.warning("รีวิว %s: ถูก %d/%d เฉลี่ย %+.3f%% %s", sid, right, every, avg * 100, "-> พัก" if pause else "")
+
+
+# ---------- เดินเครื่อง ----------
+
+def _logging() -> None:
+    (ROOT / "logs").mkdir(exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
+    fmt.converter = time.gmtime
+    for h in (RotatingFileHandler(ROOT / "logs" / "engine.log", maxBytes=5_000_000, backupCount=5, encoding="utf-8"), logging.StreamHandler()):
+        h.setFormatter(fmt)
+        log.addHandler(h)
+    log.setLevel(logging.INFO)
+
+
+def main(once: bool = False) -> None:
+    from engine.feed import LiveFeed
+    _logging()
+    (ROOT / "state").mkdir(exist_ok=True)
+    guard = (ROOT / "state" / "engine.lock").open("w")
+    try:
+        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("มีเครื่องเทรดเดินอยู่แล้วหนึ่งตัว")
+    cfg = config()
+    led = Ledger(ROOT / "state" / "paper.db", cfg["account"]["paper_balance"])
+    eng = Engine(LiveFeed(cfg["market"]["universe_size"]), led, approved)
+    log.info("เริ่มเดินเครื่อง (เงินจำลอง) กลยุทธ์ที่อนุมัติ: %s", ", ".join(eng.mods) or "ยังไม่มี รอเจ้าของอนุมัติใน reports/winners.csv")
+    fails = 0
+    while True:
+        try:
+            eng.step()
+            fails = 0
+        except KeyboardInterrupt:
+            log.info("หยุดโดยผู้ใช้ ไม้ที่เปิดอยู่จะถูกดูแลต่อเมื่อเปิดเครื่องใหม่")
+            return
+        except Exception as e:                                           # เน็ตหลุด ตลาดล่ม: จดไว้ รอ แล้วลองใหม่ ไม่ล้มทั้งเครื่อง
+            fails += 1
+            log.error("รอบนี้ไม่สำเร็จ (ครั้งที่ %d): %s: %s", fails, type(e).__name__, str(e)[:300])
+            if once:
+                raise
+        if once:
+            return
+        time.sleep(min(300, cfg["engine"]["poll_seconds"] * 2 ** min(fails, 5)))
+
+
+if __name__ == "__main__":
+    main(once="--once" in sys.argv)

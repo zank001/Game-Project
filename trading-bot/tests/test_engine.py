@@ -1,0 +1,326 @@
+"""เครื่องเทรดเงินจำลอง: ซ้อมสี่เรื่องที่คู่มือหน้า 07 บังคับให้ผ่านก่อนเดิน 24/7 และเทียบกับ backtest ทุกไม้
+
+  เครื่องดับแล้วเปิดใหม่ / ราคาค้าง / สัญญาณซ้ำ / STOP.flag
+"""
+import csv
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from core.simulate import portfolio
+from engine import paper_engine as pe
+from engine.feed import Quote, ReplayFeed
+from engine.ledger import Ledger
+from lab import strategy
+from risk import risk_wall
+from tests.fake import DAY, HOUR, T0, World, strat, walk
+
+
+@pytest.fixture
+def desk(tmp_path):
+    """โต๊ะเทรดพร้อมใช้: คืนฟังก์ชันสร้างเครื่องใหม่บนสมุดบัญชีเดิม"""
+    def build(feed, mods, **kw):
+        return pe.Engine(feed, Ledger(tmp_path / "state" / "paper.db", 10_000), lambda: dict(mods), tmp_path, **kw)
+    build.root = tmp_path
+    return build
+
+
+def warm(feed, eng, hours=30):
+    """เก็บสเปรดให้ครบก่อนเริ่มเทรด เหมือนวันแรกของเครื่องจริง"""
+    mods, eng.strategies, eng.mods = eng.strategies, lambda: {}, {}
+    for _ in range(hours):
+        eng.step()
+        feed.t += HOUR
+    eng.strategies, eng.mods = mods, mods()
+
+
+def run(feed, eng, until):
+    while feed.t <= until:
+        eng.step()
+        feed.t += HOUR
+
+
+def read(root, name):
+    with (root / "reports" / name).open(encoding="utf-8-sig") as f:
+        return list(csv.DictReader(f))
+
+
+# ---------- เทียบกับ backtest ----------
+
+def test_engine_and_backtest_agree_on_every_trade(desk, monkeypatch):
+    """ข้อมูลเดียวกัน กติกาเดียวกัน ต้องได้ไม้เดียวกัน ราคาเดียวกัน กำไรเท่ากัน"""
+    monkeypatch.setattr(pe.passmarks, "REVIEW_EVERY", 10**9)                 # backtest ไม่มีการพักกลยุทธ์ จึงปิดไว้เฉพาะเทสต์นี้
+    w = World(*(walk(s, seed=k, vol=0.012, usd=u) for k, (s, u) in enumerate((("AAA", 9e8), ("BBB", 2e8), ("CCC", 4e7), ("DDD", 5e6)))))
+    mods = {"toy": strat(), "toy2": strat("toy2", "other-behavior", every=11, hold=9, stop_pct=0.012)}
+    for m in mods.values():
+        m.RISK = 0.001                                                       # ไม้เล็ก จะได้ไม่ชนเบรก 5% ก่อนเทียบครบ
+    start = T0 + 200 * HOUR
+    feed = ReplayFeed(w, start - 31 * HOUR)
+    eng = desk(feed, mods)
+    warm(feed, eng, 30)
+    run(feed, eng, T0 + 24 * 40 * HOUR + 2 * DAY)
+    sig = [s for m in mods.values() for s in strategy.all_signals(w, m, since=start)]
+    test = portfolio(sig, w.data, slip_x=1)
+    end = test.brake_date or 1 << 62                                         # เครื่องจริงหยุดที่เบรก 5% ส่วน backtest แค่จดวันที่ไว้
+    want = {(t.strategy, t.sym, t.signal_t): t for t in test.trades if t.signal_t < end}
+    got = {(r["strategy"], r["sym"], r["signal_t"]): r for r in eng.led.rows("status='closed' AND signal_t<?", end)}
+    assert len(want) > 100 and set(got) == set(want)
+    assert test.brake_date is None or risk_wall.stop_flag_on(desk.root)       # เบรกทำงานวันเดียวกับที่ backtest บอก
+    for k, t in want.items():
+        r = got[k]
+        assert (r["entry_t"], r["exit_t"], r["why"]) == (t.entry_t, t.exit_t, t.why), k
+        assert r["net"] == pytest.approx(t.net, abs=1e-9) and r["pnl"] == pytest.approx(t.pnl, rel=1e-5)
+    assert {t.why for t in want.values()} >= {"ครบเวลา", "ตัดขาดทุน"}
+    assert eng.led.get("cash") == pytest.approx(10_000 + sum(r["pnl"] for r in eng.led.rows("status='closed'")))
+
+
+# ---------- เครื่องดับแล้วเปิดใหม่ ----------
+
+def test_restart_changes_nothing(desk, tmp_path):
+    """ดับเครื่องทุกชั่วโมงแล้วเปิดใหม่ ผลต้องเท่ากับเครื่องที่ไม่เคยดับ"""
+    w, end = World(walk("AAA", seed=5), walk("BBB", seed=6)), T0 + 400 * HOUR
+    a = ReplayFeed(w, T0 + 170 * HOUR)
+    eng = desk(a, {"toy": strat()})
+    while a.t <= end:
+        eng.step()
+        a.t += HOUR
+        eng.led.db.close()
+        eng = desk(a, {"toy": strat()})
+    b = ReplayFeed(w, T0 + 170 * HOUR)
+    never = pe.Engine(b, Ledger(tmp_path / "other" / "p.db", 10_000), lambda: {"toy": strat()}, tmp_path / "other")
+    run(b, never, end)
+    dump = lambda e: [tuple(r) for r in e.led.rows()]                       # noqa: E731
+    assert dump(eng) == dump(never) and eng.led.rows("status='closed'")
+    fills = eng.led.db.execute("SELECT order_id, side, COUNT(*) n FROM fills GROUP BY 1,2").fetchall()
+    assert all(f["n"] == 1 for f in fills)
+
+
+def test_crash_between_fill_and_status_leaves_no_half_trade(desk):
+    """ล้มกลางการบันทึก: ต้องไม่เหลือไม้ครึ่งเดียว"""
+    w = World(walk("AAA", seed=5))
+    feed = ReplayFeed(w, T0 + 170 * HOUR)
+    eng = desk(feed, {"toy": strat()})
+    warm(feed, eng)
+    while not eng.led.rows("status='pending'"):
+        eng._listen(feed.t)
+        feed.t += HOUR
+    oid = eng.led.rows("status='pending'")[0]["id"]
+    bad = dict(entry_t=1, entry_raw=1.0, entry=1.0, used_slip=0.0, notional=None, used_risk=0.0, due_t=1, checked_t=1)
+    with pytest.raises(Exception):
+        eng.led.open(oid, **bad)                                            # fill ต้องมีขนาดไม้ จึงล้ม
+    assert eng.led.rows("id=?", oid)[0]["status"] == "pending"
+    assert eng.led.db.execute("SELECT COUNT(*) FROM fills").fetchone()[0] == 0
+
+
+def test_stop_hit_while_bot_was_asleep(desk):
+    """บอทหลับ 10 ชั่วโมง ราคาแตะจุดตัดระหว่างนั้น ต้องปิดที่ราคาและเวลาที่แตะจริง"""
+    w = World(walk("AAA", seed=5, vol=0.02))
+    feed = ReplayFeed(w, T0 + 170 * HOUR)
+    eng = desk(feed, {"toy": strat(hold=24, stop_pct=0.01)})
+    warm(feed, eng)
+    while not eng.led.rows("status='open'"):
+        eng.step()
+        feed.t += HOUR
+    sid = eng.led.rows("status='open'")[0]["id"]
+    feed.t += 10 * HOUR
+    eng.step()
+    r = eng.led.rows("id=?", sid)[0]
+    assert r["why"] == "ตัดขาดทุน" and r["exit_t"] < feed.t
+
+
+# ---------- ราคาค้าง ----------
+
+class Frozen(ReplayFeed):
+    """ตลาดที่ราคาเสนอหยุดเดินไป `age` มิลลิวินาที"""
+    age = 0
+
+    def quotes(self):
+        return {s: replace(q, t=q.t - self.age) for s, q in super().quotes().items()}
+
+
+def first_signal(feed, eng):
+    """เดินเครื่องจนถึงแท่งที่จะมีสัญญาณ แล้วหยุดก่อนทำรอบนั้น"""
+    while (feed.t - T0) // HOUR % 17:
+        eng.step()
+        feed.t += HOUR
+
+
+def test_stale_price_blocks_entry_but_fresh_price_lets_it_in(desk):
+    feed = Frozen(World(walk("AAA", seed=5)), T0 + 170 * HOUR)
+    eng = desk(feed, {"toy": strat()})
+    warm(feed, eng)
+    first_signal(feed, eng)
+    feed.age = 61_000
+    eng.step()
+    assert [r["status"] for r in eng.led.rows("signal_t=?", feed.t)] == ["pending"]
+    feed.t, feed.age = feed.t + 5 * 60_000, 0
+    eng.step()
+    assert eng.led.rows("status='open'")
+
+
+def test_stale_price_until_window_ends_is_skipped(desk):
+    feed = Frozen(World(walk("AAA", seed=5)), T0 + 170 * HOUR)
+    eng = desk(feed, {"toy": strat()})
+    warm(feed, eng)
+    first_signal(feed, eng)
+    feed.age = 61_000
+    eng.step()
+    feed.t += 11 * 60_000
+    eng.step()
+    r = eng.led.rows("status='skipped'")[-1]
+    assert r["reason"] == "STALE" and not eng.led.rows("status='open'")
+
+
+# ---------- สัญญาณซ้ำ / หมดอายุ / ไม่ได้อนุมัติ ----------
+
+def test_duplicate_signals_make_one_order(desk):
+    w = World(walk("AAA", seed=5))
+    feed = ReplayFeed(w, T0 + 170 * HOUR)
+    eng = desk(feed, {"toy": strat()})
+    warm(feed, eng)
+    first_signal(feed, eng)
+    for _ in range(3):
+        eng.led.put(heard=feed.t - HOUR)                                     # บังคับให้ฟังแท่งเดิมซ้ำ
+        eng.step()
+    assert len(eng.led.rows("signal_t=?", feed.t)) == 1
+    assert eng.led.db.execute("SELECT COUNT(*) FROM fills WHERE side='in'").fetchone()[0] == 1
+
+
+def test_old_signals_are_logged_not_chased_and_get_imaginary_result(desk):
+    w = World(walk("AAA", seed=5))
+    feed = ReplayFeed(w, T0 + 170 * HOUR)
+    eng = desk(feed, {"toy": strat()})
+    warm(feed, eng)
+    eng.step()
+    feed.t += 60 * HOUR                                                      # หลับไป 60 ชั่วโมง
+    eng.step()
+    late = eng.led.rows("status='skipped' AND reason='EXPIRED'")
+    assert len(late) >= 3
+    sims = {(s.sym, s.t): s for s in strategy.all_signals(w, strat())}
+    from core.simulate import run_trade
+    for r in late:
+        if r["why"]:
+            assert r["net"] == pytest.approx(run_trade(w.data["AAA"], sims["AAA", r["signal_t"]], 1.0).net)
+    assert any(r["net"] is not None for r in late)
+    rows = read(desk.root, "skipped.csv")
+    assert rows[0]["ไม่เข้าเพราะ"] == pe.WORDS["EXPIRED"] and rows[0]["ถ้าเข้า สุทธิ %"]
+
+
+def test_only_approved_untouched_strategies_run(tmp_path, monkeypatch):
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "strategies").mkdir()
+    monkeypatch.setattr(strategy, "DIR", tmp_path / "strategies")
+    monkeypatch.setattr(strategy, "LOCKS", tmp_path / "strategies" / "LOCKS.json")
+    code = 'ID="idea-{0}"\nBEHAVIOR="b"\nUNIVERSE="any"\nHOLD=4\nRISK=0.0025\nSETTINGS={{}}\ndef signals(c): ...\n'
+    book = []
+    for k, ok in (("a", "yes"), ("b", "no"), ("c", "yes"), ("d", "YES ")):
+        (tmp_path / "strategies" / f"idea_{k}.py").write_text(code.format(k))
+        book.append({"idea_id": f"idea-{k}", "code_hash": strategy.lock(f"idea-{k}"), "approved": ok})
+    with (tmp_path / "reports" / "winners.csv").open("w", newline="") as f:
+        out = csv.DictWriter(f, ["idea_id", "code_hash", "approved"])
+        out.writeheader()
+        out.writerows(book)
+    with (tmp_path / "strategies" / "idea_c.py").open("a") as f:
+        f.write("# แก้หลังอนุมัติ\n")
+    assert set(pe.approved(tmp_path)) == {"idea-a", "idea-d"}
+    assert pe.approved(tmp_path / "nowhere") == {}
+
+
+# ---------- STOP.flag และกำแพงความเสี่ยง ----------
+
+def test_stop_flag_cancels_entries_but_exits_still_work(desk):
+    w = World(walk("AAA", seed=5), walk("BBB", seed=6))
+    feed = ReplayFeed(w, T0 + 170 * HOUR)
+    eng = desk(feed, {"toy": strat(hold=20)})
+    warm(feed, eng)
+    while not eng.led.rows("status='open'"):
+        eng.step()
+        feed.t += HOUR
+    held = len(eng.led.rows("status='open'"))
+    risk_wall.raise_stop_flag(desk.root, "ทดสอบ", "2024-01-01 00:00")
+    run(feed, eng, feed.t + 60 * HOUR)
+    assert not eng.led.rows("status='open'") and len(eng.led.rows("status='closed'")) == held
+    assert {r["reason"] for r in eng.led.rows("status='skipped'")} == {"STOP_FLAG"}
+
+
+def test_five_percent_drawdown_raises_stop_flag(desk):
+    """ตลาดร่วงหนักข้ามจุดตัดทุกไม้ พอร์ตต้องถูกเบรกเองและไม่เปิดไม้ใหม่อีก"""
+    coins = []
+    for k in range(4):
+        c = walk(f"C{k}", seed=k, vol=0.002)
+        for x in (c.o, c.h, c.l, c.c):
+            x[240:] *= 0.55                                                  # กระโดดลง 45% ข้ามจุดตัด
+        coins.append(c)
+    feed = ReplayFeed(World(*coins), T0 + 200 * HOUR)
+    mods = {f"s{k}": strat(f"s{k}", f"b{k}", every=238, hold=24, stop_pct=0.02, side=1) for k in range(4)}
+    for k, m in enumerate(mods.values()):
+        m.RISK = 0.0035
+    eng = desk(feed, mods)
+    warm(feed, eng)
+    run(feed, eng, T0 + 300 * HOUR)
+    lost = 1 - eng.led.get("cash") / 10_000
+    assert lost > 0.05 and risk_wall.stop_flag_on(desk.root)
+    assert "5%" in risk_wall.flag_path(desk.root).read_text(encoding="utf-8")
+
+
+def test_refused_entries_land_in_risk_log_and_skipped(desk):
+    """ไม่มีประวัติสเปรด = ไม่เข้า และต้องมีหลักฐานในสองไฟล์"""
+    feed = ReplayFeed(World(walk("AAA", seed=5)), T0 + 170 * HOUR)
+    eng = desk(feed, {"toy": strat()})
+    run(feed, eng, T0 + 190 * HOUR)
+    assert eng.led.rows("status='skipped'")[0]["reason"] == "NO_SPREAD"
+    assert "toy | toy-behavior | AAA" in (desk.root / "reports" / "risk.log").read_text(encoding="utf-8")
+    assert risk_wall.WHY["NO_SPREAD"] in read(desk.root, "skipped.csv")[0]["ไม่เข้าเพราะ"]
+
+
+def test_wide_spread_is_skipped(desk):
+    class Wide(ReplayFeed):
+        x = 1
+
+        def quotes(self):
+            return {s: Quote(q.t, q.mid * (1 - 1e-4 * self.x), q.mid * (1 + 1e-4 * self.x)) for s, q in super().quotes().items()}
+
+    feed = Wide(World(walk("AAA", seed=5)), T0 + 170 * HOUR)
+    eng = desk(feed, {"toy": strat()})
+    warm(feed, eng)
+    first_signal(feed, eng)
+    feed.x = 3.5
+    eng.step()
+    assert eng.led.rows("signal_t=?", feed.t)[0]["reason"] == "WIDE_SPREAD"
+
+
+# ---------- รีวิวทุก 20 ไม้ ----------
+
+@pytest.mark.parametrize("always, paused", [(-1, True), (+1, False)], ids=["ทำนายผิดตลอด ต้องพัก", "ทำนายถูก เดินต่อ"])
+def test_review_after_twenty_trades(desk, always, paused):
+    w = World(walk("AAA", n=24 * 60, seed=9, vol=0.01))
+    c = w.data["AAA"]
+    future = np.sign(np.append(c.o[4:], [c.o[-1]] * 4) - np.append(c.o[1:], c.o[-1]))     # โกงเพื่อสร้างกลยุทธ์ที่ถูกหรือผิดเสมอ
+    look = dict(zip(c.t.tolist(), (always * future).tolist()))
+    m = strat(every=5, hold=3)
+    m.signals = lambda c: (np.array([look[int(t)] if (t // HOUR) % 5 == 0 else 0 for t in c.t], np.int8),
+                           c.c * (1 - 0.5 * np.array([look[int(t)] for t in c.t])))
+    feed = ReplayFeed(w, T0 + 170 * HOUR)
+    eng = desk(feed, {"toy": m})
+    warm(feed, eng)
+    run(feed, eng, T0 + 24 * 50 * HOUR)
+    n = len(eng.led.rows("status='closed'"))
+    assert bool(eng.led.get("paused:toy")) is paused
+    if paused:
+        assert n == 20 and eng.led.rows("status='skipped' AND reason='PAUSED'")
+        assert "พัก" in (desk.root / "reports" / "reviews.md").read_text(encoding="utf-8")
+    else:
+        assert n > 40
+
+
+def test_csv_shows_prediction_next_to_what_happened(desk):
+    feed = ReplayFeed(World(walk("AAA", seed=5)), T0 + 170 * HOUR)
+    eng = desk(feed, {"toy": strat()})
+    warm(feed, eng)
+    run(feed, eng, T0 + 300 * HOUR)
+    rows = read(desk.root, "paper_trades.csv")
+    assert {"ทำนาย", "ขยับตามทำนาย %", "ถูกทาง", "ต้นทุน %", "สุทธิ %"} <= set(rows[0])
+    r = rows[0]
+    assert (float(r["ขยับตามทำนาย %"]) > 0) == (r["ถูกทาง"] == "ถูก")
+    assert float(r["ขยับตามทำนาย %"]) - float(r["ต้นทุน %"]) == pytest.approx(float(r["สุทธิ %"]), abs=0.002)

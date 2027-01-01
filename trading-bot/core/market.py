@@ -115,9 +115,10 @@ def spot_since(sym: str) -> int:
 
 
 def daily_usd(c: Candles) -> np.ndarray:
-    """มูลค่าซื้อขายเฉลี่ยต่อวันของ 7 วันล่าสุด ณ แต่ละแท่ง"""
-    from core import ta
-    return ta.mean(c.qv, 168) * 24
+    """มูลค่าซื้อขายเฉลี่ยต่อวันของ 7 วันล่าสุด ณ แต่ละแท่ง (เหรียญใหม่ที่ยังไม่ครบ 7 วัน ใช้เท่าที่มี)"""
+    run = np.cumsum(c.qv)
+    back = np.concatenate([np.zeros(min(168, len(c))), run[:-168]]) if len(c) > 168 else np.zeros(len(c))
+    return (run - back) / np.minimum(np.arange(1, len(c) + 1), 168) * 24
 
 
 def month_start(t_ms: int) -> int:
