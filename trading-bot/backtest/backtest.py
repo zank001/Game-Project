@@ -141,6 +141,22 @@ def save(text: str) -> None:
     print(text)
 
 
+def by_night(card) -> bool:
+    return card is not None and "night" in card["written_by"]
+
+
+def win(idea_id: str, mod, research_pf: float, trades: int, evidence: str, hidden_pf: str = "", hidden_trades: int | str = "") -> None:
+    """จดผู้ผ่านลง winners.csv โดย approved=no เสมอ เจ้าของเท่านั้นที่เปลี่ยนเป็น yes"""
+    new = not WINNERS.exists()
+    with WINNERS.open("a", newline="", encoding="utf-8") as f:
+        out = csv.DictWriter(f, WIN_FIELDS)
+        if new:
+            out.writeheader()
+        out.writerow({"idea_id": idea_id, "behavior": mod.BEHAVIOR, "code_hash": strategy.fingerprint(idea_id), "passed_utc": iso(now_ms()),
+                      "research_pf": f"{research_pf:.2f}", "hidden_pf": hidden_pf, "trades": trades, "hidden_trades": hidden_trades,
+                      "evidence": evidence, "approved": "no"})
+
+
 def run_research(idea_id: str, w: World | None = None) -> bool:
     lab = trials.last(idea_id, "twins")
     if not lab or lab["verdict"] != "ผ่าน":
@@ -157,10 +173,12 @@ def run_research(idea_id: str, w: World | None = None) -> bool:
     save(describe(f"{idea_id} ห้องวิจัย", fails, s, r, extra, mod))
     if fails:
         ideas.bury(card, "backtest ห้องวิจัย", "; ".join(fails), ideas.SURVIVORS)
-    else:
-        card.fields["status"] = "ผ่านห้องวิจัย รอสอบ"
-        ideas.add(ideas.SURVIVORS, card)
-    return not fails
+        return False
+    if by_night(card):
+        win(idea_id, mod, s["pf"], s["trades"], "ผ่านห้องวิจัย รอพิสูจน์ด้วยเงินจำลองบนข้อมูลใหม่")
+    card.fields["status"] = "ผ่านห้องวิจัย รอเจ้าของอนุมัติ" if by_night(card) else "ผ่านห้องวิจัย รอสอบ"
+    ideas.add(ideas.SURVIVORS, card)
+    return True
 
 
 def run_final(idea_id: str) -> bool:
@@ -171,7 +189,7 @@ def run_final(idea_id: str) -> bool:
     fp = strategy.fingerprint(idea_id)
     if got["code_hash"] != fp:
         raise SystemExit("กลยุทธ์ไม่ใช่ตัวเดียวกับที่ผ่านห้องวิจัย")
-    if card and "night" in card["written_by"]:
+    if by_night(card):
         raise SystemExit("ไอเดียจากกะกลางคืนห้ามใช้ข้อสอบซ่อน ให้พิสูจน์ด้วยเงินจำลองบนข้อมูลใหม่")
     research = json.loads(got["detail"])
     permit = holdout.open_exam(idea_id, mod.BEHAVIOR, fp, int(got["n"]), research["pf"])
@@ -186,14 +204,7 @@ def run_final(idea_id: str) -> bool:
     if fails:
         ideas.bury(card, "ข้อสอบซ่อน", "; ".join(fails), ideas.SURVIVORS)
         return False
-    new = not WINNERS.exists()
-    with WINNERS.open("a", newline="", encoding="utf-8") as f:
-        out = csv.DictWriter(f, WIN_FIELDS)
-        if new:
-            out.writeheader()
-        out.writerow({"idea_id": idea_id, "behavior": mod.BEHAVIOR, "code_hash": fp, "passed_utc": iso(now_ms()),
-                      "research_pf": f"{research['pf']:.2f}", "hidden_pf": f"{s['pf']:.2f}", "trades": int(got["n"]) + s["trades"],
-                      "hidden_trades": s["trades"], "evidence": "ข้อสอบซ่อน", "approved": "no"})
+    win(idea_id, mod, research["pf"], int(got["n"]) + s["trades"], "ข้อสอบซ่อน", f"{s['pf']:.2f}", s["trades"])
     card.fields["status"] = "ผ่านทุกด่าน รอเจ้าของอนุมัติ"
     ideas.add(ideas.SURVIVORS, card)
     return True

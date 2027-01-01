@@ -49,7 +49,7 @@ def first_spot_day(perp: str, spot: set[str]) -> str | None:
 
 
 def main() -> None:
-    manifest = json.loads((ROOT / "data/history/manifest.json").read_text())
+    manifest = json.loads((ROOT / "data/history/manifest.json").read_text(encoding="utf-8"))
     spot = {f.split("/")[-2] for f in list_bucket("data/spot/daily/klines/")[0]}
     perps = sorted(s for s, r in manifest.items() if r.get("rows"))
     with ThreadPoolExecutor(16) as ex:

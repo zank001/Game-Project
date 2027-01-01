@@ -213,9 +213,9 @@ def main() -> None:
     errors = [r for r in rows if "error" in r]
     HIST.mkdir(parents=True, exist_ok=True)
     manifest = HIST / "manifest.json"
-    old = json.loads(manifest.read_text()) if manifest.exists() else {}
+    old = json.loads(manifest.read_text(encoding="utf-8")) if manifest.exists() else {}
     old.update({r["symbol"]: r for r in rows if "error" not in r})
-    manifest.write_text(json.dumps(old, indent=0, ensure_ascii=False))
+    manifest.write_text(json.dumps(old, indent=0, ensure_ascii=False), encoding="utf-8")
     tot = {z: sum(r.get("rows", {}).get(z, 0) for r in rows) for z in ("research", "hidden", "fresh")}
     print(f"เสร็จ: research {tot['research']:,} แท่ง | hidden {tot['hidden']:,} แท่ง (ล็อกไว้ ไม่แสดงราคา) | fresh {tot['fresh']:,} แท่ง")
     for r in errors:

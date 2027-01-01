@@ -167,7 +167,7 @@ class Engine:
             self.led.db.execute("INSERT OR REPLACE INTO equity VALUES(?,?,?)", (now, eq, self.led.get("cash")))
             self.led.put(equity_t=now)
         if risk_wall.must_stop(eq, peak) and not risk_wall.stop_flag_on(self.root):
-            risk_wall.raise_stop_flag(self.root, f"พอร์ต {eq:,.2f} ต่ำกว่าจุดสูงสุด {peak:,.2f} ครบ 5%", iso(now))
+            risk_wall.raise_stop_flag(self.root, f"พอร์ต {eq:,.2f} ต่ำกว่าจุดสูงสุด {peak:,.2f} ครบ 5% ถ้าจะเดินต่อ สั่ง python desk.py accept-loss ก่อน แล้วค่อยลบไฟล์นี้", iso(now))
             log.critical("สร้าง STOP.flag: พอร์ต %.2f จุดสูงสุด %.2f", eq, peak)
         return eq
 
@@ -298,14 +298,14 @@ def _logging() -> None:
     log.setLevel(logging.INFO)
 
 
-def only_one(folder: Path) -> sqlite3.Connection:
-    """กันเปิดเครื่องซ้อนสองตัว: จองกุญแจในไฟล์ SQLite ใช้ได้ทุกระบบ และคืนเองเมื่อโปรแกรมปิดหรือล้ม"""
+def only_one(folder: Path, name: str = "engine.lock", busy: str = "มีเครื่องเทรดเดินอยู่แล้วหนึ่งตัว") -> sqlite3.Connection:
+    """กันเปิดโปรแกรมซ้อนสองตัว: จองกุญแจในไฟล์ SQLite ใช้ได้ทุกระบบ และคืนเองเมื่อโปรแกรมปิดหรือล้ม"""
     folder.mkdir(parents=True, exist_ok=True)
-    key = sqlite3.connect(folder / "engine.lock", timeout=0, isolation_level=None)
+    key = sqlite3.connect(folder / name, timeout=0, isolation_level=None)
     try:
         key.execute("BEGIN EXCLUSIVE")
     except sqlite3.OperationalError:
-        raise SystemExit("มีเครื่องเทรดเดินอยู่แล้วหนึ่งตัว")
+        raise SystemExit(busy)
     return key
 
 
@@ -322,9 +322,6 @@ def main(once: bool = False) -> None:
         try:
             eng.step()
             fails = 0
-        except KeyboardInterrupt:
-            log.info("หยุดโดยผู้ใช้ ไม้ที่เปิดอยู่จะถูกดูแลต่อเมื่อเปิดเครื่องใหม่")
-            return
         except Exception as e:                                           # เน็ตหลุด ตลาดล่ม: จดไว้ รอ แล้วลองใหม่ ไม่ล้มทั้งเครื่อง
             fails += 1
             log.error("รอบนี้ไม่สำเร็จ (ครั้งที่ %d): %s: %s", fails, type(e).__name__, str(e)[:300])
@@ -336,4 +333,7 @@ def main(once: bool = False) -> None:
 
 
 if __name__ == "__main__":
-    main(once="--once" in sys.argv)
+    try:
+        main(once="--once" in sys.argv)
+    except KeyboardInterrupt:
+        log.info("หยุดโดยผู้ใช้ ไม้ที่เปิดอยู่จะถูกดูแลต่อเมื่อเปิดเครื่องใหม่")
