@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 import numpy as np
+import pandas as pd
 
 from core import events, ta
 from core.market import Candles, universe_info
@@ -24,6 +25,7 @@ class Trigger:
     find: Callable[[Candles], np.ndarray]
     universe: str          # liquid = 30 อันดับแรก, wide = 100 อันดับแรก, majors = BTC+ETH, any = ทุกเหรียญที่เทรดได้
     hold: int              # ชั่วโมง
+    learned_from: str = ""  # เกิดจากการอ่านผลของไอเดียไหน เหตุการณ์ที่เคยเห็นแล้วห้ามใช้ทดสอบซ้ำ
 
 
 def _dir(up: np.ndarray, down: np.ndarray) -> np.ndarray:
@@ -151,6 +153,50 @@ def us_night(c: Candles) -> np.ndarray:
     return _dir(hour == 21, np.zeros(len(c), bool))
 
 
+# ---------- รอบกะกลางคืน 2027-01-01: 3 ไอเดียจากช่องว่างในสุสาน ----------
+
+def failed_break(c: Candles) -> np.ndarray:
+    """ทะลุจุดสูงสุด/ต่ำสุด 20 วันด้วยปริมาณ 3 เท่า แต่ปิดกลับเข้ามาในกรอบภายใน 24 ชม.: สวนทางคนที่ไล่ราคา"""
+    out = np.zeros(len(c), np.int8)
+    hi, lo = ta.shift(ta.highest(c.h, 480), 1), ta.shift(ta.lowest(c.l, 480), 1)
+    brk = breakout_run(c)
+    for k in np.flatnonzero(brk):
+        w = c.c[k + 1:k + 25]
+        back = np.flatnonzero(w < hi[k] if brk[k] > 0 else w > lo[k])
+        if len(back):
+            out[k + 1 + back[0]] = -brk[k]
+    return out
+
+
+def _usual_day(c: Candles) -> tuple[np.ndarray, np.ndarray]:
+    """(ชั่วโมง UTC ที่แท่งปิด, การแกว่งต่อวันทั่วไป) = ส่วนเบี่ยงเบนของผลตอบแทนรายวัน 30 วันก่อนวันนี้"""
+    hour, _ = events.utc_parts(c.t + HOUR)
+    mid = np.flatnonzero(hour == 0)                          # แท่งที่ปิดตอนเที่ยงคืน UTC
+    if len(mid) < 32:
+        return hour, np.full(len(c), np.nan)
+    daily = c.c[mid][1:] / c.c[mid][:-1] - 1                 # daily[k] รู้ตอนเที่ยงคืนที่ k+1
+    sd = pd.Series(daily).rolling(30).std().to_numpy()
+    k = np.searchsorted(mid, np.arange(len(c)), side="left") - 2     # วันล่าสุดที่จบไปแล้วก่อนวันนี้เริ่ม
+    return hour, np.where(k >= 0, sd[np.maximum(k, 0)], np.nan)
+
+
+def day_push(c: Candles) -> np.ndarray:
+    """16:00 UTC ราคาวิ่งจากเที่ยงคืนเกิน 2 เท่าของการแกว่งต่อวันทั่วไป: ตามทิศจนจบวัน"""
+    hour, usual = _usual_day(c)
+    with np.errstate(invalid="ignore"):
+        move = c.c / ta.shift(c.c, 16) - 1
+        return _dir((hour == 16) & (move >= 2 * usual), (hour == 16) & (move <= -2 * usual))
+
+
+def quiet_fade(c: Candles) -> np.ndarray:
+    """จบวันแล้วราคาวิ่งเกิน 1.5 เท่าของการแกว่งต่อวันทั่วไป แต่ปริมาณไม่เกินค่าเฉลี่ย 30 วัน: สวนทาง"""
+    hour, usual = _usual_day(c)
+    with np.errstate(invalid="ignore"):
+        move = c.c / ta.shift(c.c, 24) - 1
+        quiet = (hour == 0) & (ta.total(c.qv, 24) <= ta.shift(ta.mean(c.qv, 720), 24) * 24)
+        return _dir(quiet & (move <= -1.5 * usual), quiet & (move >= 1.5 * usual))
+
+
 TRIGGERS: dict[str, Trigger] = {
     "liq-flush": Trigger(liq_flush, "liquid", 12),
     "short-squeeze": Trigger(short_squeeze, "liquid", 16),
@@ -163,4 +209,7 @@ TRIGGERS: dict[str, Trigger] = {
     "pump-fade": Trigger(pump_fade, "wide", 16),
     "expiry-revert": Trigger(expiry_revert, "majors", 12),
     "us-night": Trigger(us_night, "majors", 2),
+    "failed-break": Trigger(failed_break, "liquid", 12, learned_from="breakout-run"),
+    "day-push": Trigger(day_push, "liquid", 8),
+    "quiet-fade": Trigger(quiet_fade, "wide", 24),
 }

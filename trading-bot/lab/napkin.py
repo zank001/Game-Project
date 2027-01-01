@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import csv
 import sys
 import zlib
 from pathlib import Path
@@ -28,6 +29,7 @@ from lab.world import World  # noqa: E402
 from risk.risk_wall import stop_flag_on  # noqa: E402
 
 REPORT = ROOT / "reports" / "napkin.md"
+SEEN = ROOT / "reports" / "napkin_events.csv"       # ทุกเหตุการณ์ที่เคยเห็นผลแล้ว ใช้กันการทดสอบซ้ำกับเหตุการณ์เดิม
 WEEK = 168
 
 
@@ -66,11 +68,30 @@ def ordinary(w: World, trig, sym: str, i: int, busy: np.ndarray, rng) -> int | N
     return None
 
 
+def seen_times(idea_id: str) -> np.ndarray:
+    """เวลาของเหตุการณ์ที่ไอเดียต้นทางเคยเห็นผลแล้ว"""
+    if not idea_id:
+        return np.empty(0, np.int64)
+    with SEEN.open(encoding="utf-8") as f:
+        return np.array([int(r["t_ms"]) for r in csv.DictReader(f) if r["idea_id"] == idea_id], np.int64)
+
+
+def remember(idea_id: str, rows: list[dict]) -> None:
+    new = not SEEN.exists()
+    with SEEN.open("a", newline="", encoding="utf-8") as f:
+        out = csv.writer(f)
+        if new:
+            out.writerow(["idea_id", "t_ms", "utc", "symbol", "predicted", "move", "net", "ordinary_utc", "ordinary_net"])
+        out.writerows([idea_id, r["t"], iso(r["t"]), r["sym"], r["d"], f"{r['move']:.6f}", f"{r['net']:.6f}", iso(r["t0"]), f"{r['base']:.6f}"] for r in rows)
+
+
 def run(w: World, idea_id: str) -> dict:
     trig = TRIGGERS[idea_id]
     rng = np.random.default_rng(zlib.crc32(idea_id.encode()))      # สุ่มแบบตายตัว รันซ้ำได้ผลเดิม
-    rows, busy = [], {}
+    rows, busy, seen = [], {}, seen_times(trig.learned_from)
     for t, _, sym, i, d in pick_events(w, trig):
+        if len(seen) and np.abs(seen - t).min() <= DAY:            # วันที่ไอเดียต้นทางเคยเห็นผลแล้ว ห้ามนับซ้ำ
+            continue
         if sym not in busy:
             busy[sym] = np.flatnonzero(trig.find(w.data[sym]) != 0)
         j = ordinary(w, trig, sym, i, busy[sym], rng)
@@ -125,6 +146,7 @@ def main(ids: list[str]) -> None:
         trials.log(k, cards[k]["behavior"], "napkin", "research", "ผ่าน" if ok else "ตก", len(r["rows"]),
                    {"right": r["right"], "median_net": round(r["median"], 6), "ordinary": round(r["ordinary"], 6)},
                    hash_=trials.code_hash(ROOT / "lab" / "triggers.py"))
+        remember(k, r["rows"])
         head = "" if REPORT.exists() else "# Napkin test: 20 เหตุการณ์ล่าสุดเทียบ 20 ช่วงธรรมดา\n"
         with REPORT.open("a", encoding="utf-8") as f:
             f.write(head + table(k, r))
