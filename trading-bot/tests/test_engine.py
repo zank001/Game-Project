@@ -172,6 +172,30 @@ def test_stale_price_until_window_ends_is_skipped(desk):
     assert r["reason"] == "STALE" and not eng.led.rows("status='open'")
 
 
+def test_slow_download_never_enters_on_the_price_from_before_it(desk):
+    """ดึงแท่งของทุกเหรียญกินเวลา 90 วินาที ต้องเข้าที่ราคาล่าสุด ไม่ใช่ราคาที่อ่านไว้ก่อนเริ่มดึง"""
+    class Slow(ReplayFeed):
+        busy = 0
+
+        def candles(self, sym):
+            c = super().candles(sym)
+            self.t += self.busy
+            return c
+
+        def quotes(self):                                                    # ราคาค่อยๆ ไหลขึ้นระหว่างชั่วโมง
+            up = 1 + self.t % HOUR / HOUR * 0.01
+            return {s: Quote(q.t, q.bid * up, q.ask * up) for s, q in super().quotes().items()}
+
+    feed = Slow(World(walk("AAA", seed=5)), T0 + 170 * HOUR)
+    eng = desk(feed, {"toy": strat()})
+    warm(feed, eng)
+    first_signal(feed, eng)
+    feed.busy = 90_000
+    eng.step()
+    r = eng.led.rows("status='open'")[0]
+    assert r["entry_t"] == feed.t and r["entry_raw"] == feed.quotes()["AAA"].mid
+
+
 # ---------- สัญญาณซ้ำ / หมดอายุ / ไม่ได้อนุมัติ ----------
 
 def test_duplicate_signals_make_one_order(desk):
@@ -262,6 +286,25 @@ def test_five_percent_drawdown_raises_stop_flag(desk):
     lost = 1 - eng.led.get("cash") / 10_000
     assert lost > 0.05 and risk_wall.stop_flag_on(desk.root)
     assert "5%" in risk_wall.flag_path(desk.root).read_text(encoding="utf-8")
+
+
+def test_loss_while_asleep_counts_toward_today(desk):
+    """หลับตั้งแต่ 22:00 ราคาร่วงข้ามจุดตัดตอน 03:00 ตื่น 10:00 ขาดทุนก้อนนั้นเป็นของวันนี้ ต้องพักเปิดไม้ใหม่"""
+    c = walk("AAA", seed=5, vol=0.002)
+    for x in (c.o, c.h, c.l, c.c):
+        x[243:] *= 0.9                                                       # ชั่วโมงที่ 243 = 03:00 ของวันที่ 11
+    feed = ReplayFeed(World(c), T0 + 200 * HOUR)
+    mods = {"a": strat("a", "b1", every=235, hold=24, side=1), "b": strat("b", "b2", every=250, side=1)}
+    mods["a"].RISK = 0.0045
+    eng = desk(feed, mods)
+    warm(feed, eng)
+    run(feed, eng, T0 + 238 * HOUR)
+    before = eng.led.get("equity")
+    assert eng.led.rows("status='open' AND strategy='a'")
+    feed.t = T0 + 250 * HOUR
+    eng.step()
+    assert eng.led.get("cash") < before * 0.99 and eng.led.get("day_start") == before
+    assert "DAY_LOCK" in eng.led.rows("strategy='b'")[0]["reason"]
 
 
 def test_refused_entries_land_in_risk_log_and_skipped(desk):

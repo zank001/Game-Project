@@ -41,6 +41,7 @@ SPREAD_EVERY = HOUR // 2          # เก็บสเปรดของทุ�
 SPREAD_NEED = 24                  # ต้องมีอย่างน้อย 24 ตัวอย่าง (12 ชั่วโมง) ก่อนเปิดไม้แรก
 CATCH_UP = 7 * DAY                # เปิดเครื่องหลังหลับนาน ไล่จดสัญญาณย้อนหลังไม่เกินนี้
 CANDLE_GRACE = 5 * 60_000         # รอแท่งที่ตลาดส่งช้าได้ไม่เกินนี้ แล้วเดินต่อโดยไม่มีเหรียญนั้น
+ASLEEP = 5 * 60_000               # เริ่มวันใหม่ช้ากว่าเที่ยงคืน UTC เกินนี้ = เครื่องหลับข้ามวันมา
 
 WORDS = {
     "EXPIRED": "เห็นช้าเกินเวลาเข้า ไม่ไล่ราคา", "STALE": "ราคาเก่าเกิน 60 วินาทีจนหมดเวลาเข้า",
@@ -93,6 +94,7 @@ class Engine:
         self._exits_now(now, quotes)
         self._sample_spreads(now, quotes)
         self._listen(now)
+        now, quotes = self.feed.now(), self.feed.quotes()              # การดึงแท่งอาจกินเวลาเป็นนาที จึงอ่านราคาใหม่ก่อนเข้าไม้
         self._enter(now, quotes)
         self._imagine(now)
         self.led.put(beat=now, equity=equity)
@@ -156,11 +158,11 @@ class Engine:
         return total
 
     def _mark(self, now: int, quotes: dict) -> float:
-        eq, s = self._equity(quotes), {}
-        if now // DAY != self.led.get("day"):
-            s.update(day=now // DAY, day_start=eq)
-        if week_of(now) != self.led.get("week"):
-            s.update(week=week_of(now), week_start=eq)
+        eq, s, before = self._equity(quotes), {}, self.led.get("equity")
+        for name, number, began in (("day", now // DAY, now // DAY * DAY), ("week", week_of(now), (week_of(now) * 7 - 3) * DAY)):
+            if number != self.led.get(name):
+                slept = before is not None and now - began > ASLEEP    # เริ่มจากพอร์ตก่อนหลับ ขาดทุนที่เกิดระหว่างหลับจึงไม่หายไปจากการนับ
+                s.update({name: number, f"{name}_start": max(eq, before) if slept else eq})
         peak = max(self.led.get("peak"), eq)
         self.led.put(peak=peak, **s)
         if now // HOUR != (self.led.get("equity_t") or 0) // HOUR:

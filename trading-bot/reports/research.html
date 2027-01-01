@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>รายงานวิจัยบอทเทรด</title>
+<meta name="claude:search" content="รายงานภาษาไทยสรุปผลทดสอบไอเดียเทรดคริปโต 18 แบบกับราคาย้อนหลัง อ่านได้ว่าแต่ละไอเดียตกด่านไหนเพราะอะไร ด่านเข้มเกินไปไหม และทางเลือกต่อไป หน้าพื้นน้ำเงินเข้ม มีตารางสีกำไรขาดทุนรายปี crypto backtest research report, strategy results heatmap">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;600;700&family=Red+Hat+Display:wght@500;700;800&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#0b1433;--deep:#070d24;--ink:#f3f5ff;--soft:#b7c1e2;--line:#33407a;--mid:#27325f;--gain:#4fc1c6;--loss:#e8452c}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 17px/1.7 "Red Hat Display","IBM Plex Sans Thai","Noto Sans Thai","Leelawadee UI",Thonburi,sans-serif;overflow-x:clip}
+.band{padding:clamp(32px,4.5vw,68px) max(5vw,16px)}
+.band>*{max-width:1240px;margin-inline:auto}
+.deep{background:var(--deep)}
+h1,h2{font-weight:800;line-height:1.3;text-wrap:balance}
+h1{font-size:clamp(32px,4.6vw,52px);margin-block:0 14px}
+h2{font-size:clamp(25px,3vw,36px);margin-block:0 10px}
+h3{font-size:18px;font-weight:700;line-height:1.45;margin:0}
+p{margin-block:0 14px}
+.read{max-width:68ch;margin-inline:0}
+.soft,small{color:var(--soft)}small{font-size:14px}
+a{color:var(--gain)}a:focus-visible{outline:2px solid var(--gain);outline-offset:3px}
+nav{position:sticky;top:0;z-index:2;background:var(--deep);border-block:1px solid var(--line);overflow-x:auto}
+nav div{display:flex;gap:26px;padding:0 max(5vw,16px);max-width:calc(1240px + 10vw);margin-inline:auto}
+nav a{flex:none;padding:12px 0;color:var(--ink);text-decoration:none;font-size:15px}nav a:hover{color:var(--gain)}
+@media(max-width:900px){nav{position:static}}
+
+.heat{width:100%;border-collapse:separate;border-spacing:2px;table-layout:fixed;margin-top:22px}
+.heat th{font-weight:600;font-size:15px;text-align:center;color:var(--soft);padding:4px 0}
+.heat tbody th{text-align:start;color:var(--ink);width:29%;padding-inline-end:14px;line-height:1.4}
+.heat thead th:first-child{width:29%}
+.heat td{text-align:center;padding:10px 2px;font-weight:700;font-size:clamp(14px,1.7vw,20px);line-height:1.25}
+.heat td small{display:block;color:inherit;opacity:.85;font-weight:500;font-size:13px}
+.heat .few{outline:1px dashed currentColor;outline-offset:-3px}
+.heat .none{background:repeating-linear-gradient(135deg,var(--mid) 0 2px,transparent 2px 9px)}
+.key{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:14px;align-items:center;margin-top:16px;font-size:14px;color:var(--soft)}
+.key i{height:12px;background:linear-gradient(90deg,var(--loss),var(--mid) 50%,var(--gain))}
+@media(max-width:720px){.heat thead tr,.heat tbody tr{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px}.heat tbody th{grid-column:1/-1;width:auto;padding:14px 0 4px}.heat thead th:first-child{display:none}.heat thead th{width:auto;font-size:13px}}
+
+.steps{display:grid;gap:12px;margin-top:22px}
+.steps div{display:grid;grid-template-columns:minmax(0,250px) minmax(0,1fr);gap:6px 22px;align-items:center}
+.steps .bar{border-left:1px solid var(--soft);display:flex;align-items:center;gap:14px;font-weight:800;font-size:30px;line-height:1}
+.steps .bar i{height:34px;background:var(--gain);border-radius:0 4px 4px 0}
+@media(max-width:620px){.steps div{grid-template-columns:minmax(0,1fr)}}
+
+.ranges{margin-top:24px;display:grid;gap:0}
+.ranges>div{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr) 88px;gap:4px 24px;align-items:center;padding:14px 0;border-top:1px solid var(--line)}
+.ranges .axis{border:0;padding:0;font-size:13px;color:var(--soft)}
+.track{position:relative;height:34px}
+.track::before{content:"";position:absolute;inset:-14px auto -14px var(--zero);border-left:2px solid var(--soft)}
+.track i{position:absolute;top:13px;height:8px;border-radius:4px;background:#6f7fb8}
+.track b{position:absolute;top:10px;width:14px;height:14px;margin-left:-7px;border-radius:50%;background:var(--ink);box-shadow:0 0 0 2px var(--deep)}
+.sure .track i{background:var(--loss)}
+.axis .track{height:20px}.axis .track::before{display:none}.axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.ranges strong{font-size:22px;font-weight:800;text-align:end}
+@media(max-width:760px){.ranges>div{grid-template-columns:minmax(0,1fr) 84px}.ranges .what{grid-column:1/-1}.axis .what{display:none!important}.track::before{inset-block:0}}
+
+.list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:22px 40px;margin-top:22px}
+.list p{margin:2px 0 0;color:var(--soft);font-size:16px}
+.list h3 span{color:var(--gain);font-weight:800}
+.pass{display:grid;gap:14px;margin:22px 0}
+.pass div{display:grid;grid-template-columns:minmax(0,230px) minmax(0,1fr);gap:4px 22px;align-items:center}
+.pass .bar{border-left:1px solid var(--soft);display:flex;align-items:center;gap:12px;font-weight:800;font-size:22px;line-height:1}
+.pass .bar i{height:22px;background:var(--gain);border-radius:0 4px 4px 0}
+@media(max-width:620px){.pass div{grid-template-columns:minmax(0,1fr)}}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:18px 56px}
+ul{padding-inline-start:20px;margin:0}li{margin-block:0 10px}li::marker{color:var(--gain)}
+.src{columns:2;column-gap:56px;font-size:15px}.src li{break-inside:avoid;overflow-wrap:anywhere}
+@media(max-width:760px){.src{columns:1}}
+</style>
+</head>
+<body>
+
+<header class="band">
+  <h1>ทดสอบ 18 ไอเดีย ไม่มีตัวไหนดีพอให้เทรด</h1>
+  <p class="read">ผมทดสอบกับราคาจริงบน Binance ตั้งแต่ปี 2020 ถึงมีนาคม 2025 มี 11 ไอเดียตกตั้งแต่ตอนตรวจเหตุผล อีก 7 ไอเดียตกเมื่อเจอราคาจริง บอทจึงเฝ้าตลาดต่อแต่ยังไม่เปิดไม้ เงินจำลอง 10,000 USDT ของคุณยังอยู่ครบ</p>
+  <table class="heat" id="heat">
+    <caption class="soft" style="text-align:start;caption-side:top;padding-bottom:6px">กำไรเฉลี่ยต่อไม้หลังหักต้นทุน แยกตามปี ไม่มีแถวไหนเป็นสีฟ้าทุกปี</caption>
+  </table>
+  <div class="key"><span>ขาดทุน 3% ขึ้นไป</span><i></i><span>กำไร 3% ขึ้นไป</span></div>
+  <p class="soft" style="margin-top:12px"><small>ตัวเลขเล็กคือจำนวนวันที่เกิดเหตุการณ์ กรอบประคือเกิดไม่ถึง 20 วัน ตัวเลขจึงแกว่งง่าย ปี 2025 มีแค่ถึงเดือนมีนาคม</small></p>
+</header>
+
+<nav><div><a href="#gates">แต่ละด่าน</a><a href="#seven">7 ไอเดียที่เจอราคาจริง</a><a href="#eleven">11 ไอเดียที่ตกก่อน</a><a href="#strict">ด่านเข้มไปไหม</a><a href="#how">วัดอย่างไร</a><a href="#limits">ข้อจำกัด</a><a href="#next">ทางเลือกของคุณ</a><a href="#sources">แหล่งอ้างอิง</a></div></nav>
+
+<section class="band deep" id="gates">
+  <h2>ด่านฝาแฝดปลอมหยุดสองไอเดียสุดท้าย</h2>
+  <p class="read soft">ทุกไอเดียเขียนคำทำนายและจุดที่ถือว่าผิดไว้ก่อนเห็นผล ตกด่านไหนถูกฝังทันที และกลับมาด้วยชื่อใหม่ไม่ได้</p>
+  <div class="steps" id="steps"></div>
+</section>
+
+<section class="band" id="seven">
+  <h2>7 ไอเดียที่ได้เจอราคาจริง ไม่มีตัวไหนกำไรชัดเจน</h2>
+  <p class="read soft">หลังทุกตัวตกแล้ว ผมเอากลับมาดูทุกวันที่เคยเกิดตลอด 5 ปี ไม่ใช่แค่ 20 ครั้งล่าสุด เพื่อเช็กว่ามีตัวไหนตายผิดไหม จุดคือกำไรเฉลี่ยต่อไม้หลังหักต้นทุน แถบคือช่วงที่ค่าจริงน่าจะอยู่ (90%) ดูเพื่อเรียนรู้เท่านั้น ไม่มีตัวไหนคืนชีพ</p>
+  <div class="ranges" id="ranges"></div>
+  <p class="read" style="margin-top:22px">แถบสีแดงอยู่ฝั่งขาดทุนทั้งแถบ แปลว่าสองไอเดียนี้น่าจะเสียเงินจริง ไม่ใช่แค่โชคร้าย อีกห้าแถบคร่อมเส้นศูนย์ แปลว่าแยกจากการเดาไม่ออก</p>
+</section>
+
+<section class="band deep" id="eleven">
+  <h2>11 ไอเดียที่ตกตั้งแต่ตอนตรวจเหตุผล</h2>
+  <p class="read soft">นักวิจัยกับฝ่ายค้านให้คะแนนแยกกันเต็ม 12 ใช้คะแนนที่ต่ำกว่า ต้องได้ 9 ผมไม่ได้ดูผลกำไรของกลุ่มนี้เลย จึงบอกไม่ได้ว่ามันกำไรหรือขาดทุน บอกได้แค่ว่าเหตุผลยังไม่แน่นพอ</p>
+  <div class="list" id="early"></div>
+</section>
+
+<section class="band" id="strict">
+  <h2>ด่านกันการเดาสุ่มได้ แต่ทิ้งไอเดียที่กำไรบาง</h2>
+  <p class="read">ผมสร้างไอเดียปลอม 400 ตัวบนราคาจริง โดยรู้คำตอบล่วงหน้าว่าแต่ละตัวทายถูกบ่อยแค่ไหน แล้วส่งเข้าด่านเดียวกัน กลุ่มที่เดาสุ่ม 200 ตัวไม่มีตัวไหนผ่านครบ ส่วนกลุ่มที่มีกำไรจริงผ่านมากขึ้นตามขนาดกำไร</p>
+  <div class="pass" id="pass"></div>
+  <p class="read soft">แปลว่าถ้ามีไอเดียที่กำไรเกิน 1% ต่อไม้ซ่อนอยู่ ด่านน่าจะเจอ แต่ไอเดียที่กำไรไม่ถึง 0.25% ถูกทิ้งเกือบหมด ส่วนไอเดียที่กำไรมากกว่านั้นหลุดมือบ่อยสุดตรงการเช็กเร็ว เพราะดูแค่ 20 ครั้ง กำไรในที่นี้วัดจากราคาชุดเดียวกับที่ใช้ทดสอบ</p>
+</section>
+
+<section class="band deep" id="how">
+  <h2>วัดอย่างไร</h2>
+  <div class="two">
+    <ul>
+      <li><b>ราคา:</b> แท่งรายชั่วโมงจากคลังสาธารณะของ Binance 385 เหรียญ รวม 7.4 ล้านแท่ง และรวม 23 เหรียญที่เลิกซื้อขายไปแล้ว ถ้าตัดเหรียญที่ตายออก ผลจะสวยเกินจริง</li>
+      <li><b>ข้อสอบซ่อน:</b> ราคาตั้งแต่เมษายน 2025 ถึงสิ้นปี 2026 ถูกแยกเก็บไว้ ยังไม่เคยเปิด เพราะไม่มีไอเดียไหนไปถึงด่านนั้น</li>
+      <li><b>จังหวะ:</b> เห็นสัญญาณตอนแท่งปิด แล้วเข้าแท่งถัดไป ถือไม่เกิน 24 ชั่วโมง</li>
+    </ul>
+    <ul>
+      <li><b>ต้นทุน:</b> ค่าธรรมเนียม 0.05% ต่อขา ค่าถือไม้ (funding) ตามจริง และคิดว่าได้ราคาแย่กว่าปกติ 3 เท่า รวมแล้วเหรียญใหญ่เสียราว 0.16% ต่อรอบ เหรียญเล็กราว 0.40%</li>
+      <li><b>ช่วงธรรมดา:</b> เทียบเหรียญเดียวกัน ชั่วโมงเดียวกัน แต่เป็นวันที่ไม่มีเหตุการณ์ ถ้าได้ผลเท่ากันแปลว่าเหตุการณ์ไม่ได้ช่วยอะไร</li>
+      <li><b>ฝาแฝดปลอม:</b> เทรดแบบเดียวกันที่เลื่อนไปก่อนและหลัง 24 ชั่วโมง ถ้าฝาแฝดกำไรกว่า แปลว่ากำไรไม่ได้มาจากเหตุการณ์</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band" id="limits">
+  <h2>ข้อจำกัดที่ควรรู้ก่อนเชื่อรายงานนี้</h2>
+  <div class="two">
+    <ul>
+      <li>งานวิจัยที่อ้างส่วนใหญ่ผมอ่านจากบทสรุป ไม่ได้อ่านฉบับเต็ม และมีหนึ่งชิ้นที่ผมอ่านผิดตอนเขียนการ์ด "ขายเหรียญที่เพิ่งพุ่งแรง" ฝ่ายค้านจับได้ก่อนทดสอบ</li>
+      <li>ระหว่างค้นข้อมูล มีพาดหัวข่าวของช่วงที่ซ่อนไว้หลุดมาให้เห็นสามเรื่อง ถ้าวันหนึ่งมีไอเดียไปถึงข้อสอบซ่อน ควรรู้ว่าผมไม่ได้ตาบอดเต็มร้อย</li>
+      <li>เราไม่มีข้อมูลการบังคับขายจริงกับจำนวนออปชันค้าง จึงใช้ราคาร่วงคู่กับปริมาณเป็นตัวแทน</li>
+    </ul>
+    <ul>
+      <li>สามไอเดียสุดท้ายคิดขึ้นหลังเห็นผลของชุดแรก จึงไม่ใช่การลองที่เป็นอิสระจากกัน</li>
+      <li>79% ของสัญญาณ "ขายตอนคนกู้มาซื้อแน่นเกินไป" เกิดในปี 2020-2021 ช่วงหลังแทบไม่มีให้เทรด</li>
+      <li>ช่วง 90% คิดโดยถือว่าแต่ละวันไม่เกี่ยวกัน ของจริงเกี่ยวกันบ้าง ช่วงที่แท้จริงจึงน่าจะกว้างกว่านี้</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band deep" id="next">
+  <h2>คุณเลือกได้ว่าจะไปทางไหนต่อ</h2>
+  <div class="list" id="options"></div>
+</section>
+
+<section class="band" id="sources">
+  <h2>แหล่งอ้างอิง</h2>
+  <ul class="src" id="src"></ul>
+  <p class="soft" style="margin-top:22px"><small>ตัวเลขทั้งหมดมาจาก reports/autopsy.md, napkin.md, lab.md, scores.md และ calibration.md ในโฟลเดอร์บอท ณ วันที่ 1 มกราคม 2027 เป็นการทดลองด้วยเงินจำลอง ไม่ใช่คำแนะนำการลงทุน</small></p>
+</section>
+
+<script>
+{
+const $ = id => document.getElementById(id), pc = v => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(2) + '%';
+// ชื่อ, วันทั้งหมด, ถูกทาง %, เฉลี่ย, ช่วงล่าง, ช่วงบน, ตกเพราะ, [เฉลี่ยรายปี, จำนวนวัน] 2020-2025  (จาก reports/autopsy.md)
+const seven = [
+ ['ซื้อหลังแรงขายบังคับหมดแรง', 484, 51, -.45, -.85, -.06, 'เช็กเร็ว: ถูกทาง 10 จาก 20', [[-.91,87],[.75,95],[-1.09,80],[-.67,111],[-.40,89],[-.50,22]]],
+ ['ซื้อตามคนขายที่ติดกับดัก', 644, 44, -.62, -1.10, -.17, 'เช็กเร็ว: ถูกทาง 8 จาก 20', [[-.46,124],[-.63,99],[-.79,143],[-.18,142],[-1.07,103],[-.97,33]]],
+ ['สวนราคาที่วิ่งแรงช่วงสุดสัปดาห์', 227, 49, -.27, -.96, .41, 'เช็กเร็ว: ถูกทาง 10 จาก 20', [[-.71,42],[1.10,42],[-.78,43],[-.88,44],[-.60,45],[1.97,11]]],
+ ['ตามราคาที่ทะลุกรอบ 20 วัน', 801, 46, -.03, -.40, .36, 'เช็กเร็ว: ถูกทาง 8 จาก 20', [[.61,139],[.49,163],[-1.22,129],[.33,180],[-.32,161],[-1.43,29]]],
+ ['ขายเหรียญที่เพิ่งพุ่งแรง', 396, 58, -.97, -2.15, .17, 'เช็กเร็ว: ถูกทาง 10 จาก 20', [[3.03,17],[-2.60,175],[-.41,60],[1.15,57],[-.62,72],[1.49,15]]],
+ ['ขายเหรียญใหม่ที่หลุดจุดต่ำวันแรก', 242, 54, .11, -.94, 1.19, 'ฝาแฝดปลอม: แพ้ตัวที่เข้าก่อน 24 ชั่วโมง', [[1.01,46],[-2.34,41],[2.42,20],[-1.08,62],[-.38,54],[6.04,19]]],
+ ['ขายตอนคนกู้มาซื้อแน่นเกินไป', 260, 53, -.05, -.76, .67, 'ฝาแฝดปลอม: แพ้การขาย BTC เฉยๆ', [[.19,75],[.11,124],null,[-1.09,15],[-.54,46],null]],
+];
+const cell = ([v, n], y, name) => { const p = Math.min(100, Math.abs(v) / 3 * 100).toFixed(0);
+  return `<td class="${n < 20 ? 'few' : ''}" title="${name} ปี ${y}: เฉลี่ย ${pc(v)} ต่อไม้ จาก ${n} วัน" style="background:color-mix(in oklab,var(--${v < 0 ? 'loss' : 'gain'}) ${p}%,var(--mid));color:${v > 0 && p > 57 ? '#07102b' : '#fff'}">${pc(v)}<small>${n}</small></td>`; };
+$('heat').insertAdjacentHTML('beforeend', '<thead><tr><th></th>' + [2020,2021,2022,2023,2024,2025].map(y => `<th scope="col">${y}</th>`).join('') + '</tr></thead><tbody>' +
+  seven.map(s => `<tr><th scope="row">${s[0]}</th>` + s[7].map((c, k) => c ? cell(c, 2020 + k, s[0]) : '<td class="none" title="ไม่มีเหตุการณ์">–</td>').join('') + '</tr>').join('') + '</tbody>');
+
+$('steps').innerHTML = [[18, 'เขียนการ์ดไอเดีย', 'คำทำนายล็อกไว้ก่อนเห็นผล'], [7, 'ผ่านการให้คะแนน', 'ต้องได้ 9 จาก 12'], [2, 'ผ่านการเช็กเร็ว', '20 ครั้งล่าสุดเทียบ 20 ช่วงธรรมดา'],
+  [0, 'ผ่านฝาแฝดปลอม', 'ต้องชนะตัวที่เลื่อน 24 ชั่วโมง และชนะ BTC'], [0, 'ได้สอบข้อสอบซ่อน', 'ราคา 25% ท้าย ยังไม่เคยเปิด']]
+  .map(([n, a, b]) => `<div><span><b>${a}</b><br><small>${b}</small></span><span class="bar"><i style="width:${n / 18 * 82}%"></i>${n}</span></div>`).join('');
+
+const lo = -2.4, hi = 1.4, at = v => ((v - lo) / (hi - lo) * 100).toFixed(2) + '%';
+$('ranges').style.setProperty('--zero', at(0));
+$('ranges').innerHTML = `<div class="axis"><span class="what" style="position:static;transform:none"></span><div class="track">${[-2, -1, 0, 1].map(v => `<span style="left:${at(v)}">${v > 0 ? '+' : ''}${String(v).replace('-', '−')}%</span>`).join('')}</div><span></span></div>` +
+  seven.map(s => `<div class="${s[5] < 0 ? 'sure' : ''}" title="เฉลี่ย ${pc(s[3])} ช่วง 90% ตั้งแต่ ${pc(s[4])} ถึง ${pc(s[5])}"><span class="what"><b>${s[0]}</b><br><small>${s[1]} วัน ถูกทาง ${s[2]}% · ${s[6]}</small></span><div class="track"><i style="left:${at(s[4])};width:calc(${at(s[5])} - ${at(s[4])})"></i><b style="left:${at(s[3])}"></b></div><strong>${pc(s[3])}</strong></div>`).join('');
+
+$('early').innerHTML = [
+ ['ราคาแทงทะลุเลขกลมแล้วกลับ', 8, 'งานที่หาเจอเป็นหลักฐานค้าน ไม่พบทิศทางชัดเจนหลังราคาแตะเลขกลม'],
+ ['ตามทิศ 2 ชั่วโมงแรกของตลาดนิวยอร์ก', 8, 'งานที่อ้างวัดแค่ครึ่งชั่วโมงแรกกับครึ่งชั่วโมงสุดท้าย ไม่ตรงกับช่วงที่เราถือ'],
+ ['ขายหนึ่งวันก่อนเหรียญปลดล็อก', 7, 'แหล่งที่อ้างบอกว่าราคาลงตั้งแต่ราว 30 วันก่อน ไม่ใช่วันสุดท้าย'],
+ ['สวนทางตอนออปชันหมดอายุ', 7, 'การกลับตัวจบในราว 90 นาที และเกิดเฉพาะวันที่ออปชันค้างมาก ซึ่งเราไม่มีข้อมูล'],
+ ['ซื้อ BTC หลังตลาดหุ้นนิวยอร์กปิด', 8, 'ไม่มีใครบอกได้ว่าใครต้องซื้อ และแหล่งที่อ้างยอมรับว่าผลแย่ลงในปี 2022-2023'],
+ ['ซื้อก่อนธนาคารกลางสหรัฐประกาศ', 8, 'หลักฐานเป็นของหุ้น ส่วนงานที่ดู Bitcoin พบว่าไม่ตอบสนองต่อข่าวดอกเบี้ย'],
+ ['ราคาทะลุกรอบแล้วไม่ไปต่อ', 8, 'หลักฐานมาจากตลาดเงินตรา ไม่พบงานที่ทดสอบในคริปโต'],
+ ['ตามวันที่ราคาวิ่งแรงผิดปกติ', 8, 'งานที่อ้างน่าจะนับเฉพาะวันที่จบแล้วแรงจริง ซึ่งตอนเข้าเรายังไม่รู้'],
+ ['สวนราคาที่วิ่งโดยไม่มีคนซื้อขาย', 8, 'กำไรในงานวิจัยอยู่ในเหรียญเล็ก พอเป็นเหรียญใหญ่แทบไม่เหลือหลังหักต้นทุน'],
+ ['สวนราคาที่ถูกดันตอน ETF คิดราคาปิด', 8, 'ปริมาณซื้อขายเพิ่มจริง แต่หลักฐานว่าราคาคืนตัวมาจากตลาดเงินตรา'],
+ ['ตามเหรียญที่ยังไม่ขยับตาม BTC', 8, '61% ของครั้งที่เข้าเงื่อนไข เหรียญวิ่งสวนทาง BTC ไม่ใช่แค่ตามช้า'],
+].map(([a, n, b]) => `<div><h3>${a} <span>${n}/12</span></h3><p>${b}</p></div>`).join('');
+
+$('pass').innerHTML = [['เดาสุ่ม', '200 ตัว', 0], ['กำไรไม่เกิน 0.25% ต่อไม้', '62 ตัว', 6], ['กำไร 0.25 ถึง 0.5%', '28 ตัว', 29], ['กำไร 0.5 ถึง 1%', '29 ตัว', 59], ['กำไรเกิน 1%', '7 ตัว', 86]]
+  .map(([a, n, v]) => `<div><span><b>${a}</b> <small>${n}</small></span><span class="bar"><i style="width:${v * .82}%"></i>ผ่าน ${v}%</span></div>`).join('');
+
+$('options').innerHTML = [
+ ['ปล่อยให้บอทเฝ้าและให้ Claude คิดต่อ', 'เริ่มได้เลยและไม่มีความเสี่ยง บอทเก็บข้อมูลสดทุกวัน ส่วน Claude เสนอ 3 ไอเดียใหม่ทุกคืนวันอาทิตย์ ผมแนะนำทางนี้ก่อน'],
+ ['ให้ไอเดียใหม่ถูกเช็กมากกว่า 20 ครั้ง', 'จะทิ้งของดีน้อยลง แต่ต้องตกลงตัวเลขก่อนเห็นไอเดียชุดหน้า และใช้ชุบชีวิตไอเดียที่ตายแล้วไม่ได้'],
+ ['เปลี่ยนไปหาไอเดียที่ถือเป็นสัปดาห์', 'งานวิจัยเรื่องตามแนวโน้มและเรื่องเก็บค่าถือไม้ในคริปโตมีมากกว่าเรื่องที่จบใน 24 ชั่วโมง แต่ต้องสร้างด่านทดสอบชุดใหม่ เพราะฝาแฝด 24 ชั่วโมงใช้ไม่ได้'],
+].map(([a, b]) => `<div><h3>${a}</h3><p>${b}</p></div>`).join('');
+
+$('src').innerHTML = [
+ ['BIS: ค่าถือไม้ในคริปโตกับการร่วงแรง', 'https://www.bis.org/publ/work1087.pdf'],
+ ['กลไก funding ของสัญญา perpetual', 'https://arxiv.org/pdf/2212.06888'],
+ ['ลูกโซ่ของการบังคับขาย', 'https://arxiv.org/pdf/2603.09164'],
+ ['ค่าตอบแทนของคนรับสภาพคล่อง', 'https://eprints.soton.ac.uk/501151'],
+ ['ครึ่งชั่วโมงแรกทำนายครึ่งชั่วโมงสุดท้าย', 'https://centaur.reading.ac.uk/100181'],
+ ['ราคา Bitcoin กับเลขกลม', 'https://econpapers.repec.org/RePEc:eee:ecolet:v:159:y:2017:i:c:p:145-148'],
+ ['Keyrock: การปลดล็อก 16,000 ครั้ง', 'https://keyrock.com/from-locked-to-liquidity-what-16000-token-unlocks-teach-us/'],
+ ['ตามแนวโน้มในคริปโต', 'https://concretumgroup.com/catching-crypto-trends-a-tactical-approach-for-bitcoin-and-altcoins/'],
+ ['เหรียญที่เคยพุ่งแรงสุดในวันเดียว', 'https://link.springer.com/10.1186/s40854-021-00291-9'],
+ ['ความแตกต่างในกลุ่มนักลงทุนรายย่อย', 'https://eprints.soton.ac.uk/458065/1/AcceptedManuscript.pdf'],
+ ['ราคากลับตัวหลังออปชันหมดอายุ', 'https://www.securities.io/bitcoin-options-expiration-spot-price-reversals/'],
+ ['รูปแบบรายชั่วโมงของ Bitcoin', 'https://quantpedia.com/strategies/intraday-seasonality-in-bitcoin'],
+ ['Fed นิวยอร์ก: หุ้นก่อนประกาศดอกเบี้ย', 'https://www.newyorkfed.org/medialibrary/media/research/staff_reports/sr512.pdf'],
+ ['Fed นิวยอร์ก: Bitcoin กับข่าวเศรษฐกิจ', 'https://www.newyorkfed.org/medialibrary/media/research/staff_reports/sr1052.pdf'],
+ ['Fed นิวยอร์ก: จุดตัดขาดทุนที่กระจุก', 'https://www.newyorkfed.org/medialibrary/media/research/staff_reports/sr150.pdf'],
+ ['แรงส่งหลังวันที่ราคาผิดปกติ', 'https://link.springer.com/doi/10.1007/s11408-020-00357-1'],
+ ['สภาพคล่องกับการสวนราคา', 'https://www.riksbank.se/globalassets/media/rapporter/working-papers/2022/no.-413-trading-volume-and-liquidity-provision-in-cryptocurreny-markets.pdf'],
+ ['Kaiko: ปริมาณซื้อขายช่วง ETF คิดราคา', 'https://www.kitco.com/news/article/2024-07-02/bitcoin-etfs-have-fundamentally-changed-crypto-trading-landscape-kaiko'],
+ ['ราคาอ้างอิงในตลาดเงินตรา', 'https://econpapers.repec.org/RePEc:bla:jfinan:v:79:y:2024:i:1:p:541-578'],
+ ['เหรียญหนึ่งทำนายอีกเหรียญ', 'https://ideas.repec.org/a/eee/dyncon/v163y2024ics0165188924000551.html'],
+ ['ช่องว่างเวลาระหว่าง BTC กับ ETH', 'https://ideas.repec.org/a/eee/riibaf/v50y2019icp306-321.html'],
+ ['CME เปิดเทรดคริปโตทุกวัน', 'https://www.cmegroup.com/media-room/press-releases/2026/6/01/cme-group-announceslaunchof247cryptocurrencyfuturesandoptionstra'],
+ ['ค่าธรรมเนียม Binance Futures', 'https://www.finder.com/cryptocurrency/trading/binance-futures-fees'],
+ ['คลังราคาสาธารณะของ Binance', 'https://data.binance.vision/'],
+].map(([a, u]) => `<li><a href="${u}">${a}</a></li>`).join('');
+}
+</script>
+</body>
+</html>
