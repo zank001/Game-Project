@@ -26,3 +26,4 @@ utc,idea_id,behavior,stage,zone,verdict,n,detail,settings,code_hash
 2027-01-01 16:53,crowd-crack,crowded_longs,score,-,ผ่าน,0,"{""lead"": 10, ""redteam"": 10, ""cause"": [2, 2], ""timing"": [2, 2], ""history"": 3, ""room"": 3}",{},
 2027-01-01 16:53,slow-coin,slow_news,score,-,ตก,0,"{""lead"": 9, ""redteam"": 8, ""cause"": [2, 1], ""timing"": [2, 2], ""history"": 3, ""room"": 2}",{},
 2027-01-01 16:54,crowd-crack,crowded_longs,napkin,research,ผ่าน,20,"{""right"": 12.0, ""median_net"": 0.010165, ""ordinary"": 0.007321}",{},8444a55d45dbf305
+2027-01-01 16:54,crowd-crack,crowded_longs,twins,research,ตก,432,"{""average"": -2.9e-05, ""leaks"": 0, ""ฝาแฝดก่อน 24 ชม."": {""n"": 372, ""real"": 0.002532, ""rival"": -0.045018}, ""ฝาแฝดหลัง 24 ชม."": {""n"": 360, ""real"": 0.002278, ""rival"": -0.01142}, ""BTC ช่วงเดียวกัน"": {""n"": 406, ""real"": -2e-05, ""rival"": 0.001345}}","{""funding_per_8h"": 0.0005, ""drop_x_normal"": 2, ""stop_x_normal"": 4}",b2ce098e4614c638
