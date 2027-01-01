@@ -85,6 +85,15 @@ class ReplayFeed:
         m = (c.ft >= a) & (c.ft <= b)
         return c.ft[m], c.fr[m]
 
+    def next_funding(self) -> dict[str, tuple[int, int, float]]:
+        """{เหรียญ: (เวลาของข้อมูล, เวลาจ่ายครั้งถัดไป, อัตราล่าสุด)} ในการซ้อมใช้อัตราที่จ่ายไปแล้วครั้งล่าสุด"""
+        out = {}
+        for sym, c in self.w.data.items():
+            k = int(np.searchsorted(c.ft, self.t, side="right"))
+            if 0 < k < len(c.ft):
+                out[sym] = (self.t, int(c.ft[k]), float(c.fr[k - 1]))
+        return out
+
     def last_price(self, sym: str) -> float | None:
         """ราคาสุดท้ายของเหรียญที่เลิกซื้อขายแล้ว (None = ยังซื้อขายอยู่)"""
         c = self.w.data[sym]
@@ -96,7 +105,7 @@ class LiveFeed:
 
     def __init__(self, size: int = 30, spot=None, futures=None):
         import ccxt
-        opt = {"enableRateLimit": True, "timeout": 20_000}
+        opt = {"enableRateLimit": True, "timeout": 20_000, "requests_trust_env": True}   # ใช้ proxy ของเครื่องถ้ามีตั้งไว้
         self.fut = futures or ccxt.binanceusdm(opt)
         self.spot = spot or ccxt.binance(opt)
         self.size = size
@@ -162,7 +171,7 @@ class LiveFeed:
         if old is not None and old.t[-1] == last_open:
             return old
         missing = LOOKBACK if old is None else int((last_open - old.t[-1]) // HOUR) + 2
-        k = self._rows(self.fut.fapiPublicGetKlines({"symbol": sym, "interval": "1h", "limit": min(missing + 1, LOOKBACK)}))
+        k = self._rows(self.fut.fapiPublicGetKlines({"symbol": sym, "interval": "1h", "limit": min(missing, LOOKBACK) + 1}))
         k = k[k[:, 0] <= last_open]                              # ทิ้งแท่งที่ยังไม่ปิด
         if not len(k):
             return old
@@ -184,17 +193,29 @@ class LiveFeed:
     def bars(self, sym: str, since: int) -> list[tuple[int, float, float, float, float]]:
         """แท่ง 1 นาทีที่ปิดแล้วตั้งแต่ since ใช้เช็กจุดตัดขาดทุนย้อนหลังหลังบอทหลับหรือเน็ตหลุด"""
         out, now = [], self.now()
-        while True:
-            k = self.fut.fapiPublicGetKlines({"symbol": sym, "interval": "1m", "startTime": since, "limit": 1000})
+        while since + MINUTE <= now:
+            limit = min(1000, (now - since) // MINUTE + 1)
+            k = self.fut.fapiPublicGetKlines({"symbol": sym, "interval": "1m", "startTime": since, "limit": limit})
             got = [(int(x[0]) + MINUTE, *(float(x[j]) for j in (1, 2, 3, 4))) for x in k if int(x[0]) + MINUTE <= now]
             out += got
-            if len(k) < 1000 or not got:
-                return out
+            if not got:
+                break
             since = got[-1][0]
+        return out
 
     def funding(self, sym: str, a: int, b: int) -> tuple[np.ndarray, np.ndarray]:
-        r = self.fut.fapiPublicGetFundingRate({"symbol": sym, "startTime": a, "endTime": b, "limit": 1000})
+        r = []
+        while True:                                              # บางเหรียญจ่ายทุกชั่วโมง จึงอาจเกินหนึ่งหน้า
+            page = self.fut.fapiPublicGetFundingRate({"symbol": sym, "startTime": a, "endTime": b, "limit": 1000})
+            r += page
+            if len(page) < 1000:
+                break
+            a = int(page[-1]["fundingTime"]) + 1
         return (np.array([int(x["fundingTime"]) // 1000 * 1000 for x in r], np.int64), np.array([float(x["fundingRate"]) for x in r]))
+
+    def next_funding(self) -> dict[str, tuple[int, int, float]]:
+        return {x["symbol"]: (int(x["time"]), int(x["nextFundingTime"]), float(x["lastFundingRate"] or 0))
+                for x in self.fut.fapiPublicGetPremiumIndex() if int(x["nextFundingTime"])}
 
     def last_price(self, sym: str) -> float | None:
         if not self._alive:

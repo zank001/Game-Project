@@ -15,8 +15,8 @@ STOP.flag หยุดแค่ข้อ 5 จุดตัดขาดทุน�
 from __future__ import annotations
 
 import csv
-import fcntl
 import logging
+import sqlite3
 import sys
 import time
 from logging.handlers import RotatingFileHandler
@@ -97,8 +97,11 @@ class Engine:
         self._imagine(now)
         self.led.put(beat=now, equity=equity)
         if self.dirty:
-            self.led.export(self.root / "reports", words)
-            self.dirty = False
+            try:
+                self.led.export(self.root / "reports", words)
+                self.dirty = False
+            except OSError as e:                                       # เช่นไฟล์เปิดค้างใน Excel: สมุดบัญชีครบแล้ว รายงานรอรอบหน้าได้
+                log.warning("เขียนไฟล์รายงานไม่ได้ จะลองใหม่รอบหน้า (ปิดไฟล์ใน Excel ก่อน): %s", e)
 
     # ---------- ออก (ทำงานเสมอ) ----------
 
@@ -295,15 +298,21 @@ def _logging() -> None:
     log.setLevel(logging.INFO)
 
 
+def only_one(folder: Path) -> sqlite3.Connection:
+    """กันเปิดเครื่องซ้อนสองตัว: จองกุญแจในไฟล์ SQLite ใช้ได้ทุกระบบ และคืนเองเมื่อโปรแกรมปิดหรือล้ม"""
+    folder.mkdir(parents=True, exist_ok=True)
+    key = sqlite3.connect(folder / "engine.lock", timeout=0, isolation_level=None)
+    try:
+        key.execute("BEGIN EXCLUSIVE")
+    except sqlite3.OperationalError:
+        raise SystemExit("มีเครื่องเทรดเดินอยู่แล้วหนึ่งตัว")
+    return key
+
+
 def main(once: bool = False) -> None:
     from engine.feed import LiveFeed
     _logging()
-    (ROOT / "state").mkdir(exist_ok=True)
-    guard = (ROOT / "state" / "engine.lock").open("w")
-    try:
-        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        raise SystemExit("มีเครื่องเทรดเดินอยู่แล้วหนึ่งตัว")
+    key = only_one(ROOT / "state")                                       # noqa: F841  ต้องถือไว้ตลอดที่เครื่องเดิน
     cfg = config()
     led = Ledger(ROOT / "state" / "paper.db", cfg["account"]["paper_balance"])
     eng = Engine(LiveFeed(cfg["market"]["universe_size"]), led, approved)
@@ -323,7 +332,7 @@ def main(once: bool = False) -> None:
                 raise
         if once:
             return
-        time.sleep(min(300, cfg["engine"]["poll_seconds"] * 2 ** min(fails, 5)))
+        time.sleep(min(60, cfg["engine"]["poll_seconds"] * 2 ** min(fails, 5)))      # รอไม่เกินหนึ่งนาที เพราะอาจมีไม้ที่ต้องเฝ้าจุดตัดขาดทุน
 
 
 if __name__ == "__main__":

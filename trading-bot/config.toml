@@ -6,8 +6,7 @@ paper_balance = 10000            # เงินจำลองเริ่มต
 timezone = "Asia/Bangkok"        # เวลาของคุณ ใช้กับกะกลางคืนและรายงานเช้า
 
 [market]
-exchange = "binanceusdm"         # ตลาดที่ใช้อ่านราคาสาธารณะ (ชื่อแบบ ccxt) ไม่ต้องมีบัญชี
-backup_exchanges = ["okx", "bybit", "krakenfutures"]  # ลองตามลำดับเมื่อตัวหลักต่อไม่ได้
+# อ่านราคาสาธารณะของ Binance USDT perpetual ตลาดเดียว เพราะกฎถูกทดสอบกับราคาของตลาดนี้ ไม่ต้องมีบัญชี
 universe_size = 30               # ดูเฉพาะเหรียญที่ซื้อขายหนาแน่นสุด 30 อันดับ
 
 [engine]

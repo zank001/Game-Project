@@ -1,0 +1,131 @@
+"""ตัวอ่านราคาสด: ใช้ ccxt ตัวจริงต่อกับ Binance ปลอมในเครื่อง ผลต้องตรงกับการเล่นข้อมูลย้อนหลังทุกไม้"""
+import numpy as np
+import pytest
+
+from core import market
+from engine import paper_engine as pe
+from engine.feed import LiveFeed, ReplayFeed
+from engine.ledger import Ledger
+from tests.fake import DAY, HOUR, T0, World, strat, walk
+from tests.mock_binance import MockBinance
+
+
+@pytest.fixture
+def live(monkeypatch):
+    """(ตลาดปลอม, ตัวอ่านราคาสด) นาฬิกาเดินตามตลาดปลอมเท่านั้น"""
+    made = []
+
+    def build(world, t, size=30):
+        srv = MockBinance(world, t)
+        made.append(srv)
+        feed = LiveFeed(size, *reversed(srv.exchange()))
+        monkeypatch.setattr(feed, "now", lambda: srv.t)
+        real = feed.quotes
+
+        def quotes():
+            feed._quotes_at = 0.0                                     # เทสต์หมุนเวลาเร็วกว่าของจริง จึงไม่ใช้ราคาที่จำไว้
+            return real()
+        feed.quotes = quotes
+        return srv, feed
+    yield build
+    for srv in made:
+        srv.shutdown()
+
+
+def coins(n=24 * 60):
+    return World(*(walk(s, n=n, seed=k, vol=0.012, usd=u) for k, (s, u) in enumerate((("BTCUSDT", 9e8), ("ETHUSDT", 2e8), ("SOLUSDT", 4e7)))))
+
+
+def test_clock_comes_from_the_exchange():
+    srv = MockBinance(coins(), T0 + 50 * HOUR)
+    try:
+        assert abs(LiveFeed(30, *reversed(srv.exchange())).now() - srv.t) < 2000
+    finally:
+        srv.shutdown()
+
+
+def test_candles_never_include_the_open_one_and_match_history(live):
+    w = coins()
+    srv, feed = live(w, T0 + 1200 * HOUR + 12 * 60_000)
+    replay = ReplayFeed(w, srv.t)
+    for _ in range(3):
+        for sym in w.data:
+            a, b = feed.candles(sym), replay.candles(sym)
+            assert a.t[-1] + HOUR <= srv.t and np.array_equal(a.t, b.t)
+            for k in "ohlc":
+                assert np.allclose(getattr(a, k), getattr(b, k))
+            assert np.allclose(a.qv, b.qv) and np.allclose(a.fr, b.fr) and np.array_equal(a.ft, b.ft)
+        srv.t += HOUR
+        replay.t += HOUR
+
+
+def test_gap_after_sleep_is_filled(live):
+    w = coins()
+    srv, feed = live(w, T0 + 1100 * HOUR)
+    feed.candles("BTCUSDT")
+    srv.t += 37 * HOUR
+    c = feed.candles("BTCUSDT")
+    assert c.t[-1] + HOUR == srv.t and np.all(np.diff(c.t) == HOUR) and np.allclose(c.c[-5:], ReplayFeed(w, srv.t).candles("BTCUSDT").c[-5:])
+
+
+def test_universe_skips_quarterly_and_stock_contracts(live, monkeypatch):
+    srv, feed = live(coins(), T0 + 35 * DAY, size=2)
+    monkeypatch.setattr("data.build_universe.NOT_A_COIN", frozenset())
+    assert feed.members("liquid", srv.t) == ["BTCUSDT", "ETHUSDT"]                 # เรียงตามมูลค่าซื้อขาย 30 วันก่อนต้นเดือน
+    assert feed.members("any", srv.t) == ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+    assert feed.members("majors", srv.t) == ["BTCUSDT", "ETHUSDT"]
+
+
+def test_minute_bars_cover_a_long_sleep(live):
+    srv, feed = live(coins(), T0 + 1100 * HOUR)
+    bars = feed.bars("BTCUSDT", srv.t - 40 * HOUR)
+    assert len(bars) == 40 * 60 and bars[-1][0] == srv.t and all(b[0] - a[0] == 60_000 for a, b in zip(bars, bars[1:]))
+    assert feed.bars("BTCUSDT", srv.t) == []
+
+
+def test_delisted_coin_reports_its_last_price(live):
+    w = coins()
+    srv, feed = live(w, T0 + 1100 * HOUR)
+    assert feed.last_price("SOLUSDT") is None
+    srv.halted.add("SOLUSDT")
+    feed._tradable()
+    assert "SOLUSDT" not in feed.quotes()
+    assert feed.last_price("SOLUSDT") == pytest.approx(w.data["SOLUSDT"].c[1099])
+
+
+def test_live_engine_makes_the_same_trades_as_replay(live, tmp_path, monkeypatch):
+    """เครื่องเดียวกัน กลยุทธ์เดียวกัน ราคาสดผ่าน ccxt กับข้อมูลย้อนหลัง ต้องเปิดไม้เดียวกันที่ราคาเดียวกัน"""
+    w, start, end = coins(), T0 + 1010 * HOUR, T0 + 1110 * HOUR
+    mods = {"toy": strat(stop_pct=0.03)}
+    srv, feed = live(w, start)
+    monkeypatch.setattr(feed, "members", lambda kind, t: sorted(w.data))
+    replay, led = ReplayFeed(w, start), {}
+    for name, f, tick in (("live", feed, srv), ("replay", replay, replay)):
+        eng = pe.Engine(f, Ledger(tmp_path / name / "p.db", 10_000), lambda: dict(mods), tmp_path / name)
+        monkeypatch.setattr(pe, "SPREAD_NEED", 3)
+        while tick.t <= end:
+            eng.step()
+            tick.t += HOUR
+        led[name] = eng.led
+    get = lambda x: {r["id"]: (r["entry_t"], r["status"], round(r["entry"], 9)) for r in x.rows("status IN ('open','closed')")}   # noqa: E731
+    a, b = get(led["live"]), get(led["replay"])
+    assert a == b and len(a) > 8
+    nets = [(r["net"], led["replay"].rows("id=?", r["id"])[0]["net"]) for r in led["live"].rows("status='closed' AND why='ครบเวลา'")]
+    assert nets and all(x == pytest.approx(y, abs=1e-9) for x, y in nets)
+
+
+def test_exchange_error_reaches_the_engine_loop(live):
+    """ตลาดล่ม ต้องเป็นข้อผิดพลาดที่ main loop จับแล้วลองใหม่ได้ ไม่ใช่ราคาว่างเปล่าเงียบๆ"""
+    import ccxt
+    srv, feed = live(coins(), T0 + 1100 * HOUR)
+    srv.fail = "bookTicker"
+    with pytest.raises(ccxt.BaseError):
+        feed.quotes()
+
+
+def test_scan_runs_on_live_feed(live, monkeypatch):
+    from data import scan
+    srv, feed = live(coins(), T0 + 35 * DAY + 20 * 60_000)
+    r = scan.scan(feed)
+    assert r["coins"] == 3 and len(r["found"]["จ่าย funding"]) == 3
+    assert any("ดัชนี" in m for m in r["missing"])
