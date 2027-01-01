@@ -11,6 +11,7 @@ import tomllib
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 HOUR = 3_600_000
@@ -34,6 +35,15 @@ def config() -> dict:
 def iso(ms: int) -> str:
     """เวลาแบบอ่านง่าย (UTC)"""
     return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M")
+
+
+def zone() -> ZoneInfo:
+    return ZoneInfo(config()["account"]["timezone"])
+
+
+def local(ms: int) -> str:
+    """เวลาของเจ้าของ (ตั้งใน config.toml)"""
+    return datetime.fromtimestamp(ms / 1000, zone()).strftime("%Y-%m-%d %H:%M")
 
 
 def now_ms() -> int:

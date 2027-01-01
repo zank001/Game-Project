@@ -44,6 +44,16 @@ class Ledger:
         if self.get("cash") is None:
             self.put(cash=start_cash, start_cash=start_cash, peak=start_cash)
 
+    @classmethod
+    def view(cls, path: Path) -> Ledger | None:
+        """เปิดอ่านอย่างเดียว สำหรับหน้าจอสถานะและรายงาน (None = เครื่องเทรดยังไม่เคยเดิน)"""
+        if not path.exists():
+            return None
+        led = cls.__new__(cls)
+        led.db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        led.db.row_factory = sqlite3.Row
+        return led
+
     # ---------- สถานะ ----------
 
     def get(self, k: str, default=None):

@@ -15,7 +15,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from core.settings import ROOT, iso, now_ms
+from core import passmarks
+from core.settings import DAY, ROOT, iso, now_ms
 
 IDEAS = ROOT / "ideas"
 INBOX, SURVIVORS, GRAVEYARD = IDEAS / "inbox.md", IDEAS / "survivors.md", IDEAS / "graveyard.md"
@@ -96,6 +97,34 @@ def copy_of(card: Card, others: list[Card]) -> Card | None:
         if b == b2 and same_way and w and w2 and len(w & w2) / min(len(w), len(w2)) >= COPY_LIMIT:
             return old
     return None
+
+
+def refuse(card: Card, night: bool, now: int | None = None) -> list[str]:
+    """เหตุผลที่ไม่รับการ์ดใหม่เข้า inbox (ว่าง = รับได้) night = มาจากกะคืนวันอาทิตย์"""
+    now = now_ms() if now is None else now
+    alive, dead = read(INBOX) + read(SURVIVORS), read(GRAVEYARD)
+    bad = [f"ช่องว่าง: {k}" for k in card.missing()]
+    if card["signature"].count("|") != 2:
+        bad.append("signature ต้องเป็น behavior|direction|ส่วนที่1+ส่วนที่2")
+    if old := copy_of(card, dead):
+        bad.append(f"ซ้ำกับไอเดียที่ตายแล้ว {old.id} (ตกด่าน {old['ตกด่าน']})")
+    if old := copy_of(card, alive):
+        bad.append(f"ซ้ำกับไอเดียที่ยังรออยู่ {old.id}")
+    elif old := next((c for c in alive if c["behavior"] == card["behavior"]), None):
+        bad.append(f"พฤติกรรม {card['behavior']} มีใบที่รออยู่แล้ว: {old.id}")
+    m = re.match(r"([0-3])\+([0-3])\+([0-3])\+([0-3])\b", card["score"])
+    if not m:
+        bad.append("ต้องมีช่อง score แบบ 2+2+3+2 แล้วตามด้วยเหตุผล (สาเหตุ+จังหวะ+ประวัติ+ที่ว่าง)")
+    elif sum(map(int, m.groups())) < passmarks.SCORE_PASS:
+        bad.append(f"คะแนนรวม {sum(map(int, m.groups()))} ต่ำกว่า {passmarks.SCORE_PASS}")
+    if night:
+        bad += [f"กะกลางคืนต้องมีช่อง: {k}" for k in ("เกิดจากบันทึก", "ไม่ใช่ตัวเดิมเพราะ") if not card[k]]
+    since = iso(now - now % DAY) if not night else iso(now - DAY)
+    limit = passmarks.NIGHT_CARDS if night else passmarks.CARDS_PER_DAY
+    born = [(c["written_utc"] or c["เขียนการ์ดเมื่อ"], "night" in c["written_by"]) for c in alive + dead]
+    if sum(w >= since and (n or not night) for w, n in born if w) >= limit:
+        bad.append(f"ครบโควตา {limit} ใบแล้ว")
+    return bad
 
 
 def bury(card: Card, stage: str, evidence: str, source: Path = INBOX) -> None:
