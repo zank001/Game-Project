@@ -17,6 +17,7 @@ from core import ideas, passmarks, trials  # noqa: E402
 from core.settings import iso, now_ms  # noqa: E402
 from lab import facts  # noqa: E402
 from lab.triggers import TRIGGERS  # noqa: E402
+from risk.risk_wall import stop_flag_on  # noqa: E402
 
 REPORT = ROOT / "reports" / "scores.md"
 
@@ -36,6 +37,8 @@ def machine_rows(w, idea_id: str) -> tuple[int, int, str]:
 
 
 def main(lead_file: str, red_file: str) -> None:
+    if stop_flag_on(ROOT):
+        raise SystemExit("มี STOP.flag หยุดงานวิจัยทั้งหมด")
     from lab.world import World
     lead, red = (json.loads(Path(f).read_text(encoding="utf-8")) for f in (lead_file, red_file))
     cards = [c for c in ideas.read(ideas.INBOX) if c["status"] in ("", "pending")]

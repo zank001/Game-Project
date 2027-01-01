@@ -58,6 +58,12 @@ def quiet(led: Ledger | None, now: int) -> str | None:
     return f"เครื่องเทรดหยุดเดินตั้งแต่ {local(led.get('beat'))}" if gap > QUIET_MS else None
 
 
+def why_stopped(root: Path) -> str:
+    """เหตุผลใน STOP.flag (เจ้าของอาจสร้างไฟล์เปล่าเอง)"""
+    lines = [x for x in flag_path(root).read_text(encoding="utf-8", errors="replace").splitlines() if x.strip()]
+    return " ".join(lines[:2]) or "ไฟล์ว่าง ไม่ได้ระบุเหตุผล"
+
+
 def _mean(xs: list[float]) -> float:
     return sum(xs) / len(xs) if xs else 0.0
 
@@ -106,7 +112,7 @@ def review(now: int, root: Path = ROOT, led: Ledger | None = None) -> str:
     """เทียบผลจริงกับคำทำนาย อ่านอย่างเดียว"""
     out = [f"# ตรวจเครื่อง {local(now)}", ""]
     if stop_flag_on(root):
-        out.append(f"- **STOP.flag ทำงานอยู่**: {flag_path(root).read_text(encoding='utf-8').splitlines()[1]}")
+        out.append(f"- **STOP.flag ทำงานอยู่**: {why_stopped(root)}")
     if q := quiet(led, now):
         out.append(f"- **{q}**")
     if led is None:
@@ -135,8 +141,7 @@ def decisions(now: int, root: Path = ROOT, led: Ledger | None = None) -> list[De
     """เรื่องที่ต้องใช้คนตัดสินใจ เรียงจากเร่งที่สุด"""
     out = []
     if stop_flag_on(root):
-        why = flag_path(root).read_text(encoding="utf-8").splitlines()
-        out.append(Decision("บอทหยุดเปิดไม้ใหม่เพราะ STOP.flag จะให้เดินต่อไหม", " ".join(why[:2]),
+        out.append(Decision("บอทหยุดเปิดไม้ใหม่เพราะ STOP.flag จะให้เดินต่อไหม", why_stopped(root),
                             "อ่าน reports/paper_trades.csv ให้เข้าใจสาเหตุ แล้วลบไฟล์ STOP.flag เอง (ถ้าหยุดเพราะขาดทุน 5% ให้สั่ง python desk.py accept-loss ก่อน)",
                             "บอทไม่เปิดไม้ใหม่ ไม้ที่เปิดอยู่ยังมีจุดตัดขาดทุนและปิดตามเวลา"))
     rows = winners(root)

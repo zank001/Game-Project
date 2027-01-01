@@ -204,6 +204,11 @@ def test_brief_has_at_most_three_decisions_most_urgent_first(root):
     assert text.count("- หลักฐาน:") == 3 and "ยังมีอีก 2 เรื่อง" in text
 
 
+def test_empty_stop_flag_made_by_hand_does_not_break_reports(root):
+    risk_wall.flag_path(root).touch()
+    assert "ไม่ได้ระบุเหตุผล" in report.brief(T0, root, None) and "ไม่ได้ระบุเหตุผล" in report.review(T0, root, None)
+
+
 def test_brief_asks_for_approval_with_the_exact_command(root):
     winner(root, "idea-a")
     text = report.brief(T0 + 40 * DAY, root, None)
@@ -214,6 +219,13 @@ def test_brief_asks_for_approval_with_the_exact_command(root):
 
 def names(now, done=None, stopped=False):
     return [j.name for j in timetable.due(now, done or {}, stopped)]
+
+
+def test_first_start_has_no_yesterday_to_report():
+    now = datetime(2027, 1, 8, 9, 30, tzinfo=ZoneInfo("Asia/Bangkok"))
+    assert [j.name for j in timetable.due(now, timetable.first_day(now), False)] == ["กวาดตลาด", "ตรวจเครื่อง"]
+    later = now.replace(day=9, hour=7, minute=5)
+    assert {"สรุปเมื่อวาน", "เรื่องรอตัดสินใจ"} <= {j.name for j in timetable.due(later, timetable.first_day(now), False)}
 
 
 def test_timetable_runs_each_slot_once_and_catches_up():

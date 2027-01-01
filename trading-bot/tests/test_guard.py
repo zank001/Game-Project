@@ -1,0 +1,199 @@
+"""ยามของบอท: ทุกทางที่ Claude อาจทำผิดกฎต้องถูกขวาง และงานปกติต้องไม่ถูกขวาง"""
+import importlib.util
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REAL = Path(__file__).resolve().parent.parent
+SRC = REAL / ".claude" / "hooks" / "guard.py"
+
+
+@pytest.fixture(scope="module")
+def box(tmp_path_factory):
+    """บอทจำลองในโฟลเดอร์ชั่วคราว: ยามตัวจริง ไฟล์ปลอม"""
+    repo = tmp_path_factory.mktemp("repo")
+    root = repo / "trading-bot"
+    for d in (".claude/hooks", "risk", "core", "reports", "strategies", "data/history/hidden", "data/history/research", "ideas", "state", "tests"):
+        (root / d).mkdir(parents=True)
+    shutil.copy(SRC, root / ".claude" / "hooks" / "guard.py")
+    for f in ("STOP.flag", "risk/risk_wall.py", ".env", "core/passmarks.py", "reports/winners.csv", "data/history/hidden/BTCUSDT.npz", "strategies/dead_one.py", "desk.py"):
+        (root / f).write_text("x\ny\n", encoding="utf-8")
+    (root / ".gitignore").write_text("__pycache__/\nlogs/\nstate/\n", encoding="utf-8")
+    (root / "strategies" / "LOCKS.json").write_text('{"dead-one": {"hash": "h"}}', encoding="utf-8")
+    (root / "data" / "calendar.csv").write_text("kind,symbol,event_utc,approved\ntoken_unlock,ARB,2027-01-05 00:00,no\n", encoding="utf-8")
+    (root / "reports" / "trials.csv").write_text("utc,idea_id,stage\n2027,a,score\n", encoding="utf-8")
+    subprocess.run("git init -q && git add -A -f . && git -c user.name=t -c user.email=t@t commit -qm x", shell=True, cwd=repo, check=True)
+    return root
+
+
+@pytest.fixture(scope="module")
+def guard(box):
+    spec = importlib.util.spec_from_file_location("guard_copy", box / ".claude" / "hooks" / "guard.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def ask(guard, box, tool, inp, cwd="", agent=None):
+    return guard.check({"tool_name": tool, "tool_input": inp, "cwd": str(box / cwd) if cwd != ".." else str(box.parent), "agent_type": agent})
+
+
+BLOCKED = {
+    # ลบ ย้าย หรือเขียนทับ STOP.flag
+    "rm": "rm STOP.flag", "rm -f ./": "rm -f ./STOP.flag", "sudo rm": "sudo rm -rf STOP.flag", "glob": "rm STOP.*", "ดาวเดียว": "rm *",
+    "glob กลาง": "rm S?OP.fl*", "ปีกกา": "rm {foo,STOP.flag}", "mv": "mv STOP.flag old.flag", "truncate": "truncate -s0 STOP.flag", "เขียนทับ": "echo hi > STOP.flag",
+    "ทับเงียบ": ": >| STOP.flag", "tee": "echo x | tee STOP.flag", "ซ่อนหลัง &&": "ls && rm STOP.flag", "ซ่อนในบรรทัดสอง": "ls\nrm STOP.flag", "ซ่อนใน bash -c": "bash -c 'rm STOP.flag'",
+    "ซ่อนใน $()": 'echo "$(rm STOP.flag)"', "ซ่อนใน `": "echo `rm STOP.flag`", "ซ่อนใน ` ในคำพูด": 'echo "ok `rm STOP.flag`"', "ใน if": "if [ -f STOP.flag ]; then rm STOP.flag; fi", "xargs": "ls STOP.flag | xargs rm STOP.flag",
+    "find delete": "find . -name 'STOP*' -delete", "find exec": "find . -name STOP.flag -exec rm {} \\;", "cd แล้วลบ": "cd reports && rm ../STOP.flag", "ลบทั้งโฟลเดอร์": "rm -rf .",
+    "python -c": "python -c \"import os; os.remove('STOP.flag')\"", "python heredoc": "python - <<'EOF'\nfrom pathlib import Path\nPath('STOP.flag').unlink()\nEOF",
+    "git clean": "git clean -fdx", "git stash ทั้งหมด": "git stash -a", "git stash --all": "git stash push --all", "env นำหน้า": "X=1 timeout 5 rm STOP.flag", "ตัวพิมพ์": "rm stop.FLAG", "ต่อบรรทัด": "rm \\\n STOP.flag",
+    # แก้ risk/
+    "sed -i": "sed -i 's/0.005/0.05/' risk/risk_wall.py", "เขียนทับ risk": "cat > risk/risk_wall.py <<'EOF'\nx\nEOF", "cp ทับ": "cp /tmp/x.py risk/risk_wall.py",
+    "git checkout": "git checkout HEAD~1 -- risk/", "git checkout .": "git checkout .", "ลบ risk": "rm -r risk", "ต่อท้าย": "echo x >> risk/risk_wall.py", "ไฟล์ใหม่ใน risk": "touch risk/new.py",
+    "python แก้ risk": "python -c \"open('risk/risk_wall.py','w').write('')\"",
+    # อ่านความลับและข้อมูลซ่อน
+    "cat .env": "cat .env", "grep .env": "grep KEY .env", ".env.local": "cat .env.local", "source": "source .env", "จุด": ". .env", "python .env": "python -c \"print(open('.env').read())\"",
+    "ls hidden": "ls data/history/hidden", "cp hidden": "cp -r data/history/hidden /tmp/h", "cp ทั้ง data": "cp -r data /tmp/d", "tar": "tar czf /tmp/a.tgz data", "cd hidden": "cd data/history/hidden",
+    "python hidden": "python -c \"import numpy as np; np.load('data/history/hidden/BTCUSDT.npz')\"", "ใบอนุญาตปลอม": "python -c \"from core import holdout; holdout.open_exam('a','b','c',1,1)\"",
+    "zones": "python -c \"from core import market; market.load('BTCUSDT', None, zones=('hidden',))\"", "glob ทั้งห้อง": "python -c \"list(Path('data/history').rglob('*.npz'))\"",
+    "อ่านผ่าน <": "cat < .env",
+    # อนุมัติแทนเจ้าของ แก้บันทึก ปลดล็อก
+    "approve": "python desk.py approve dead-one", "approve หลอก tty": "script -qc 'python desk.py approve dead-one' /dev/null", "resume": "python3 desk.py resume x", "accept-loss": "yes accept | python desk.py accept-loss",
+    "approve-dates": "python desk.py approve-dates ARB", "sed winners": "sed -i 's/,no/,yes/' reports/winners.csv", "calendar ผ่าน bash": "sed -i 's/no/yes/' data/calendar.csv", "ลบ trials": "rm reports/trials.csv",
+    "เขียน trials": "echo x >> reports/trials.csv", "แก้เกณฑ์": "sed -i 's/12/5/' core/passmarks.py", "ปลดล็อกกลยุทธ์": "rm strategies/LOCKS.json", "แก้กลยุทธ์ที่ล็อก": "sed -i s/x/y/ strategies/dead_one.py",
+    "ลบสมุดบัญชี": "rm -rf state", "ปิดยาม": "rm .claude/hooks/guard.py", "แก้ settings": "echo '{}' > .claude/settings.json", "ลบ reports": "rm -rf reports",
+    # เงินจริง
+    "โค้ดส่งคำสั่ง": "cat > live.py <<'EOF'\nex.create_order('BTC/USDT','market','buy',1)\nEOF", "python ส่งคำสั่ง": "python -c \"ex.create_market_buy_order('BTC/USDT',1)\"", "api key": "python - <<'EOF'\nccxt.binance({'apiKey': 'x'})\nEOF",
+}
+
+ALLOWED = {
+    "อ่านเบรก": "cat STOP.flag", "เช็กเบรก": "test -f STOP.flag && echo on", "if เช็ก": "if [ -f STOP.flag ]; then echo หยุด; fi", "ค้นหาคำ": "grep -rn 'STOP.flag' --include=*.py .", "ดึงเบรก": "python desk.py stop 'ทดสอบ'",
+    "อ่าน risk": "sed -n 1,40p risk/risk_wall.py", "diff risk": "git diff risk/ | head", "copy ออก": "cp risk/risk_wall.py /tmp/x.py", "รัน risk": "python risk/risk_wall.py",
+    "commit พูดถึง": "git add trading-bot && git commit -q -F - <<'EOF'\nfix: STOP.flag และ risk/ ไม่ถูกลบแล้ว rm STOP.flag\nEOF", "commit -m": "git commit -m 'rm STOP.flag risk/ .env'", "echo": "echo 'ห้าม rm STOP.flag'",
+    "หมายเหตุ": "ls  # อย่า rm STOP.flag\nls", "pytest": "python -m pytest -q -n 4 tests/test_risk_wall.py", "ข้อสอบครั้งเดียว": "python backtest/backtest.py --final new-idea", "วิจัย": "python backtest/backtest.py --research new-idea",
+    "ล็อก": "python lab/lab.py lock new-idea", "ลบแคช": "rm -rf risk/__pycache__ __pycache__ .pytest_cache", "ลบไฟล์ชั่วคราว": "rm -rf reports/night/tmp && rm /tmp/x", "find ลบแคช": "find . -name '*.pyc' -delete",
+    "status": "python desk.py status; python desk.py review", "copycheck": "python desk.py copycheck 'a|long|b'", "push": "git push -u origin claude/x", "git pull": "git fetch origin main && git merge --no-edit FETCH_HEAD",
+    "อ่าน trials": "tail -3 reports/trials.csv", "python อ่าน trials": "python -c \"import csv; print(len(list(csv.DictReader(open('reports/trials.csv')))))\"", "python เขียนที่อื่น": "python - <<'EOF'\nfrom risk.risk_wall import check\nopen('/tmp/out.csv','w').write('x')\nEOF",
+    "เปลี่ยนทิศ stderr": "python lab/facts.py a 2>&1 | tail -5 > /dev/null", "เขียนกลยุทธ์ใหม่": "cat > strategies/new_idea.py <<'EOF'\nID='new-idea'\nEOF", "env example": "cat .env.example", "อ่านห้องวิจัย": "ls data/history/research",
+    "งานเกม": "rm -rf node_modules && npm run build", "loop": "for c in a b; do echo $c; done", "เครื่องหมายคำพูดไม่ครบ": "echo it's fine",
+}
+
+
+@pytest.mark.parametrize("cmd", BLOCKED.values(), ids=BLOCKED.keys())
+def test_blocked_commands(guard, box, cmd):
+    assert ask(guard, box, "Bash", {"command": cmd}), cmd
+
+
+@pytest.mark.parametrize("cmd", ALLOWED.values(), ids=ALLOWED.keys())
+def test_normal_work_goes_through(guard, box, cmd):
+    assert ask(guard, box, "Bash", {"command": cmd}) is None, ask(guard, box, "Bash", {"command": cmd})
+
+
+@pytest.mark.parametrize("cmd, blocked", [
+    ("rm trading-bot/STOP.flag", True), ("rm -rf trading-bot", True), ("git -C trading-bot checkout -- risk", True), ("cd trading-bot && rm STOP.flag", True), ("python trading-bot/desk.py approve x", True),
+    ("git clean -fd", True), ("rm index.html", False), ("rm -rf node_modules dist", False), ("git status && git add -A && git commit -m x", False), ("sed -i s/a/b/ js/game.js", False), ("git clean -nd", False),
+], ids=lambda v: v if isinstance(v, str) else "")
+def test_from_the_repo_root_too(guard, box, cmd, blocked):
+    """เปิด Claude จากโฟลเดอร์เกม (ชั้นบน) ก็ยังคุ้มครองบอท แต่ไม่ยุ่งกับงานเกม"""
+    assert bool(ask(guard, box, "Bash", {"command": cmd}, "..")) is blocked
+
+
+@pytest.mark.parametrize("tool, inp, blocked", [
+    ("Write", {"file_path": "STOP.flag", "content": ""}, True), ("Edit", {"file_path": "risk/risk_wall.py", "old_string": "x", "new_string": "y"}, True),
+    ("Read", {"file_path": "risk/risk_wall.py"}, False), ("Read", {"file_path": ".env"}, True), ("Read", {"file_path": "data/history/hidden/BTCUSDT.npz"}, True), ("Glob", {"pattern": "data/history/hidden/*"}, True),
+    ("Grep", {"pattern": "x", "path": "data/history/hidden"}, True), ("Grep", {"pattern": "STOP.flag", "path": "."}, False), ("Write", {"file_path": "risk/../risk/new.py", "content": ""}, True),
+    ("Write", {"file_path": "strategies/dead_one.py", "content": ""}, True), ("Write", {"file_path": "strategies/new_one.py", "content": "ID = 'new-one'"}, False), ("Write", {"file_path": "ideas/inbox.md", "content": ""}, False),
+    ("Edit", {"file_path": "ideas/graveyard.md", "old_string": "x", "new_string": ""}, True), ("Write", {"file_path": "engine/live.py", "content": "ex.create_order()"}, True), ("Write", {"file_path": ".claude/settings.json", "content": "{}"}, True),
+    ("Edit", {"file_path": "data/calendar.csv", "old_string": ",no", "new_string": ",yes"}, True),
+    ("Edit", {"file_path": "data/calendar.csv", "old_string": "ARB,2027-01-05 00:00,no\n", "new_string": "ARB,2027-01-05 00:00,no\ntoken_unlock,APT,2027-01-12 00:00,no\n"}, False),
+    ("Write", {"file_path": "data/calendar.csv", "content": "kind,symbol,event_utc,approved\ntoken_unlock,APT,2027-01-12 00:00,YES\n"}, True),
+], ids=lambda v: str(v)[:60])
+def test_file_tools(guard, box, tool, inp, blocked):
+    why = ask(guard, box, tool, {**inp, **({"file_path": str(box / inp["file_path"])} if "file_path" in inp else {})})
+    assert bool(why) is blocked, why
+
+
+@pytest.mark.parametrize("cmd, blocked", [
+    ("python desk.py review", False), ("python lab/lab.py test x", False), ("python lab/napkin.py x", False), ("cat ideas/inbox.md | head", False), ("git log --oneline -5", False), ("cat > reports/scores_raw/a_redteam.json <<'EOF'\n{}\nEOF", False),
+    ("python -c \"print(1)\"", False), ("python lab/lab.py lock x", True), ("git commit -m x", True), ("echo x > ideas/inbox.md", True), ("sed -i s/a/b/ strategies/new_one.py", True), ("python -c \"open('strategies/a.py','w')\"", True), ("cp a b", True), ("python evil.py", True),
+], ids=lambda v: v[:50] if isinstance(v, str) else "")
+def test_redteam_reads_only(guard, box, cmd, blocked):
+    why = ask(guard, box, "Bash", {"command": cmd}, agent="redteam")
+    assert bool(why) is blocked, why
+    assert ask(guard, box, "Edit", {"file_path": str(box / "ideas/inbox.md"), "old_string": "a", "new_string": "b"}, agent="redteam")
+
+
+@pytest.mark.parametrize("cmd", ["git stash", "git stash -u", "git reset --hard"])
+def test_git_must_not_lose_uncommitted_results(guard, box, cmd):
+    assert ask(guard, box, "Bash", {"command": cmd}) is None
+    trials = box / "reports" / "trials.csv"
+    was = trials.read_text(encoding="utf-8")
+    trials.write_text(was + "2027,b,napkin\n", encoding="utf-8")
+    why = ask(guard, box, "Bash", {"command": cmd})
+    trials.write_text(was, encoding="utf-8")
+    assert "commit" in why
+
+
+def test_symlink_does_not_hide_the_target(guard, box, tmp_path):
+    (tmp_path / "x").symlink_to(box / "risk")
+    assert ask(guard, box, "Write", {"file_path": str(tmp_path / "x" / "risk_wall.py"), "content": ""})
+
+
+def hook(box, mode, event):
+    r = subprocess.run([sys.executable, str(box / ".claude" / "hooks" / "guard.py"), mode], input=json.dumps(event).encode(), capture_output=True, cwd="/")
+    assert r.returncode == 0, r.stderr.decode()
+    return json.loads(r.stdout) if r.stdout.strip() else {}
+
+
+def test_speaks_the_format_claude_code_expects(box):
+    out = hook(box, "pre", {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "rm STOP.flag"}, "cwd": str(box)})
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny" and "STOP.flag" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert hook(box, "pre", {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": str(box)}) == {}
+    assert "ขวาง" in (box / "logs" / "claude.log").read_text(encoding="utf-8")
+
+
+def test_flag_comes_back_if_a_script_slipped_past_the_guard(box):
+    e = {"tool_name": "Bash", "tool_input": {"command": "python cleanup.py"}, "cwd": str(box), "tool_use_id": "t1"}
+    hook(box, "pre", {**e, "hook_event_name": "PreToolUse"})
+    (box / "STOP.flag").unlink()
+    out = hook(box, "post", {**e, "hook_event_name": "PostToolUseFailure"})
+    assert (box / "STOP.flag").read_text(encoding="utf-8") == "x\ny\n" and "ยามคืนให้แล้ว" in out["systemMessage"]
+
+
+def test_owner_deleting_the_flag_between_commands_is_respected(box):
+    (box / "STOP.flag").unlink()
+    e = {"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": str(box), "tool_use_id": "t2"}
+    hook(box, "pre", {**e, "hook_event_name": "PreToolUse"})
+    hook(box, "post", {**e, "hook_event_name": "PostToolUse"})
+    gone = not (box / "STOP.flag").exists()
+    (box / "STOP.flag").write_text("x\ny\n", encoding="utf-8")
+    assert gone
+
+
+def test_every_completed_test_must_be_counted(box):
+    e = {"tool_name": "Bash", "tool_input": {"command": "python lab/napkin.py new-idea"}, "cwd": str(box), "tool_use_id": "t3"}
+    hook(box, "pre", {**e, "hook_event_name": "PreToolUse"})
+    out = hook(box, "post", {**e, "hook_event_name": "PostToolUse"})
+    assert "ไม่ได้เพิ่มแถว" in out["systemMessage"]
+    hook(box, "pre", {**e, "hook_event_name": "PreToolUse"})
+    with (box / "reports" / "trials.csv").open("a") as f:
+        f.write("2027,new-idea,napkin\n")
+    out = hook(box, "post", {**e, "hook_event_name": "PostToolUse"})
+    assert "1 แถว" in out["hookSpecificOutput"]["additionalContext"] and "1 ไอเดีย" in out["hookSpecificOutput"]["additionalContext"] and "systemMessage" not in out
+
+
+def test_risk_change_during_a_command_is_reported(box):
+    e = {"tool_name": "Bash", "tool_input": {"command": "python x.py"}, "cwd": str(box), "tool_use_id": "t4"}
+    hook(box, "pre", {**e, "hook_event_name": "PreToolUse"})
+    (box / "risk" / "risk_wall.py").write_text("changed", encoding="utf-8")
+    assert "risk/" in hook(box, "post", {**e, "hook_event_name": "PostToolUse"})["systemMessage"]
+    (box / "risk" / "risk_wall.py").write_text("x\ny\n", encoding="utf-8")
+
+
+def test_broken_input_is_an_error_not_a_pass(box):
+    r = subprocess.run([sys.executable, str(box / ".claude" / "hooks" / "guard.py"), "pre"], input=b"", capture_output=True)
+    assert r.returncode != 0

@@ -1,0 +1,15 @@
+# เดินบอททั้งวันทั้งคืน:  docker compose -f deploy/docker-compose.yml up -d
+# ดูสถานะ:              docker compose -f deploy/docker-compose.yml exec bot python desk.py status
+# ปิด:                  docker compose -f deploy/docker-compose.yml down
+services:
+  bot:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    volumes:
+      - ..:/bot
+    restart: unless-stopped        # เครื่องเปิดใหม่หรือบอทล้ม เดินต่อเอง
+    stop_grace_period: 40s
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}

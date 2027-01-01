@@ -24,7 +24,7 @@ from core import ideas, passmarks, trials  # noqa: E402
 from core.costs import funding_paid, round_trip  # noqa: E402
 from core.settings import DAY, HOUR, iso  # noqa: E402
 from lab.facts import events_of  # noqa: E402
-from lab.triggers import TRIGGERS  # noqa: E402
+from lab.triggers import TRIGGERS, Trigger  # noqa: E402
 from lab.world import World  # noqa: E402
 from risk.risk_wall import stop_flag_on  # noqa: E402
 
@@ -85,8 +85,8 @@ def remember(idea_id: str, rows: list[dict]) -> None:
         out.writerows([idea_id, r["t"], iso(r["t"]), r["sym"], r["d"], f"{r['move']:.6f}", f"{r['net']:.6f}", iso(r["t0"]), f"{r['base']:.6f}"] for r in rows)
 
 
-def run(w: World, idea_id: str) -> dict:
-    trig = TRIGGERS[idea_id]
+def run(w: World, idea_id: str, trig: Trigger | None = None) -> dict:
+    trig = trig or TRIGGERS[idea_id]
     rng = np.random.default_rng(zlib.crc32(idea_id.encode()))      # สุ่มแบบตายตัว รันซ้ำได้ผลเดิม
     rows, busy, seen = [], {}, seen_times(trig.learned_from)
     for t, _, sym, i, d in pick_events(w, trig):

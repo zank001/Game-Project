@@ -20,6 +20,7 @@ from core.settings import ROOT, zone
 from risk.risk_wall import stop_flag_on
 
 JOB_LIMIT = 15 * 60                # งานหนึ่งใช้เวลาได้ไม่เกินนี้ (วินาที)
+WARM_UP = 90                       # ให้เครื่องเทรดเดินรอบแรกก่อน รายงานจะได้ไม่บอกผิดว่าเครื่องหยุดอยู่ (วินาที)
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,11 @@ JOBS = (
 def due(now: datetime, done: dict[str, str], stopped: bool, jobs: tuple[Job, ...] = JOBS) -> list[Job]:
     """งานที่ถึงเวลาแต่ยังไม่ได้ทำในรอบนี้"""
     return [j for j in jobs if done.get(j.name) != j.slot(now).isoformat() and not (j.research and stopped)]
+
+
+def first_day(now: datetime) -> dict[str, str]:
+    """เปิดครั้งแรกยังไม่มีเมื่อวานให้สรุป จึงถือว่ารายงานรายวันของวันนี้ทำแล้ว"""
+    return {j.name: j.slot(now).isoformat() for j in JOBS if not j.every_h}
 
 
 class Engine:
@@ -80,11 +86,12 @@ def run(root: Path = ROOT) -> None:
     from engine.paper_engine import only_one
     key = only_one(root / "state", "desk.lock", "เปิด desk.py run ไว้แล้วหนึ่งหน้าจอ")                 # noqa: F841
     book = root / "state" / "timetable.json"
-    done = json.loads(book.read_text(encoding="utf-8")) if book.exists() else {}
+    done = json.loads(book.read_text(encoding="utf-8")) if book.exists() else first_day(datetime.now(zone()))
     (root / "logs").mkdir(exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     engine = Engine([sys.executable, str(root / "engine" / "paper_engine.py")])
     busy: dict[str, tuple[subprocess.Popen, float]] = {}
+    ready = time.monotonic() + WARM_UP
     print("เปิดโต๊ะแล้ว กด Ctrl+C เพื่อปิด", flush=True)
     try:
         with (root / "logs" / "jobs.log").open("a", encoding="utf-8") as out:
@@ -99,7 +106,7 @@ def run(root: Path = ROOT) -> None:
                             print(f"{name}: ไม่สำเร็จ ดู logs/jobs.log", flush=True)
                         del busy[name]
                 now = datetime.now(zone())
-                for j in due(now, done, stop_flag_on(root)):
+                for j in due(now, done, stop_flag_on(root)) if time.monotonic() > ready else ():
                     if j.name not in busy:
                         print(f"{now:%H:%M} {j.name}", flush=True)
                         busy[j.name] = (subprocess.Popen([sys.executable, *j.cmd], cwd=root, stdout=out, stderr=subprocess.STDOUT), time.monotonic())
