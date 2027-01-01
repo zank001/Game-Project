@@ -43,6 +43,10 @@ def human(word: str) -> None:
         raise SystemExit("คำสั่งนี้ต้องให้เจ้าของพิมพ์เองในเทอร์มินัล")
     if input(f"พิมพ์ {word} แล้วกด Enter เพื่อยืนยัน: ").strip() != word:
         raise SystemExit("ยกเลิก ไม่มีอะไรเปลี่ยน")
+    path = ROOT / "state" / "owner.log"                                  # ใบเสร็จ: ยามใน .claude/hooks ใช้แยกเจ้าของออกจากสคริปต์
+    path.parent.mkdir(exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(f"{iso(now_ms())} {word}\n")
 
 
 def rewrite(path: Path, rows: list[dict]) -> None:

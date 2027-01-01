@@ -73,6 +73,7 @@ def test_only_a_person_at_the_keyboard_can_approve(root, monkeypatch):
     owner(monkeypatch, "idea-a")
     d.approve("idea-a")
     assert {r["idea_id"]: r["approved"] for r in book(d.WINNERS)} == {"idea-a": "yes", "idea-b": "no"}
+    assert (root / "state" / "owner.log").read_text(encoding="utf-8").split()[-1] == "idea-a"      # ใบเสร็จที่ยามใช้แยกเจ้าของออกจากสคริปต์
 
 
 def test_cannot_approve_what_did_not_pass(root, monkeypatch):

@@ -1,16 +1,17 @@
 """ยามของบอท: Claude Code เรียกไฟล์นี้ก่อนและหลังใช้เครื่องมือทุกครั้ง
 
   guard.py pre    ก่อนใช้: ขวางสิ่งที่ CLAUDE.md ห้าม เช่น ลบ STOP.flag แก้ risk/ อ่าน .env เปิดข้อมูลซ่อน อนุมัติแทนเจ้าของ
-  guard.py post   หลังใช้: จด logs/claude.log เช็กว่าการทดสอบถูกนับใน trials.csv และคืน STOP.flag ถ้าหายไประหว่างคำสั่ง
+  guard.py post   หลังใช้: จด logs/claude.log เช็กว่าการทดสอบถูกนับใน trials.csv และคืนไฟล์ที่ล็อกไว้ถ้าถูกเปลี่ยนระหว่างคำสั่ง
 
-ยามตัดสินจากข้อความของคำสั่ง จึงกันการพลั้งมือได้ดี แต่ไม่ใช่กำแพงกันคนที่ตั้งใจเลี่ยง ชั้นอื่นที่ช่วยกัน:
-กฎ deny ใน settings.json, การคืน STOP.flag ข้างล่าง, ใบอนุญาตเปิดข้อสอบใน core/holdout.py และลายนิ้วมือกลยุทธ์ใน engine/
+ก่อนใช้ ยามตัดสินจากข้อความของคำสั่ง ซึ่งไม่มีทางครบทุกแบบ เช่น black . ไม่ได้เอ่ยชื่อ risk/ แต่แก้ risk/ ด้วย
+จึงมีชั้นที่สอง: จำเนื้อไฟล์ไว้ก่อนคำสั่ง แล้วคืนให้เหมือนเดิมเมื่อคำสั่งจบ ที่คืนไม่ได้คือสิ่งที่อ่านไปแล้วกับสมุดบัญชีใน state/
+ทั้งสองชั้นกันการพลั้งมือ ไม่ใช่กำแพงกันคนที่ตั้งใจเลี่ยง ยังมีกฎ deny ใน settings.json ใบอนุญาตเปิดข้อสอบ และลายนิ้วมือกลยุทธ์ช่วยอีกแรง
 ใช้เฉพาะไลบรารีมาตรฐาน เพราะต้องทำงานได้ก่อนติดตั้งอะไรทั้งสิ้น
 """
 from __future__ import annotations
 
+import base64
 import csv
-import hashlib
 import io
 import json
 import os
@@ -19,6 +20,7 @@ import shlex
 import subprocess
 import sys
 import time
+import zlib
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -42,9 +44,12 @@ FROZEN = {
     **dict.fromkeys(("reports/trials.csv", "reports/holdout_ledger.csv", "reports/risk.log", "reports/napkin_events.csv",
                      "reports/paper_trades.csv", "reports/skipped.csv", "ideas/graveyard.md", "ideas/survivors.md", "state", "logs"), PROGRAM),
 }
-CALENDAR = "data/calendar.csv"
+CALENDAR, WINNERS = "data/calendar.csv", "reports/winners.csv"
+RECEIPTS = "state/owner.log"                                     # desk.py จดทุกครั้งที่เจ้าของพิมพ์ยืนยันเองในเทอร์มินัล
+RETURNED = ("STOP.flag", "core/passmarks.py", ".claude/settings.json", WINNERS, CALENDAR)      # ไฟล์ที่คืนให้ กับทุกไฟล์ใน risk/ และ .claude/hooks/
+LONGEST = 11 * 60                                                # คำสั่งหน้าจอรันได้นานสุด 10 นาที เกินนี้คือค้างมาจากครั้งก่อน
 
-READERS = set("cat head tail less more grep egrep fgrep rg ls stat file wc diff cmp sort uniq cut tr nl od xxd md5sum sha256sum test [ [[ "
+READERS = set("cat head tail tac strings shasum b2sum cksum rev bat mkdir sqlite3 less more grep egrep fgrep rg ls stat file wc diff cmp sort uniq cut tr nl od xxd md5sum sha256sum test [ [[ "
               "basename dirname realpath readlink du tree jq column sed awk find cd pushd popd pwd which type dir gc "
               "get-content get-childitem select-string test-path".split())
 TEXT = {"echo", "printf", "true", "false", ":", "export", "write-output", "#"}                    # พิมพ์ข้อความเฉยๆ
@@ -52,6 +57,8 @@ KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", 
 WRAPPERS = {"sudo", "env", "time", "nohup", "command", "exec", "xargs", "timeout", "nice", "stdbuf", "builtin", "setsid"}
 WIPERS = {"rm", "rmdir", "shred", "mv", "chmod", "chown", "rsync", "remove-item", "move-item", "del", "rd", "ri"}
 COPIERS = {"cp", "tar", "zip", "rsync", "scp", "7z", "mv", "copy-item"}
+HANDLERS = READERS | WIPERS | COPIERS | {"tee", "truncate", "ln", "dd", "install", "touch", "unlink"}      # โปรแกรมที่คำเปล่าๆ คือชื่อไฟล์ (docker logs ไม่ใช่)
+SAFE_MODULES = {"py_compile", "compileall", "json.tool", "tokenize", "ast"}
 GIT_READ = {"status", "diff", "log", "show", "blame", "grep", "ls-files", "rev-parse", "describe", "shortlog", "cat-file", "check-ignore"}
 GIT_SAVE = {"add", "commit", "push", "fetch", "branch", "tag", "remote", "config", "notes"}
 SHELLS, PYTHONS = {"bash", "sh", "zsh", "dash", "eval", "pwsh", "powershell"}, re.compile(r"^(python[\d.]*|py|pypy3?)$")
@@ -59,10 +66,12 @@ OTHER_CODE = {"node", "perl", "ruby", "php", "osascript"}
 
 OWNER_ONLY = {"approve", "approve-dates", "resume", "accept-loss"}
 ORDERS = re.compile(r"create_\w*order|createOrder|fapiPrivate|privatePost|api_?key\s*[\"']?\s*[:=]|api_?secret", re.I)
-OPEN_EXAM = re.compile(r"history\W+hidden|zones\s*=[^\n]*hidden|open_exam|_issued|ExamPermit|[\"'/]\.env\b(?!\.example)|data/history[\"']?\)?\.?(?:/\*\*|r?glob|iterdir)")
+OPEN_EXAM = re.compile(r"history\W+hidden|zones\s*=[^\n]*hidden|open_exam|_issued|ExamPermit")
+PRICES, SECRET = re.compile(r"data/history|[\"']history[\"']|\.npz"), re.compile(r"[\"'/]\.env\b(?!\.example)")
+SAVES = re.compile(r"(?:to_csv|to_json|savetxt|save|dump)\(\s*f?[\"'][^\"']*(?:winners|calendar|trials|holdout_ledger|graveyard|survivors|LOCKS)")
 GUARDED = re.compile(r"STOP\.flag|flag_path\(|[\"'/]risk[\"'/]|passmarks\.py|winners\.csv|calendar\.csv|LOCKS\.json|trials\.csv|holdout_ledger|risk\.log"
-                     r"|paper\.db|graveyard\.md|survivors\.md|\.claude/(?:hooks|settings)|guard\.py")
-WRITES = re.compile(r"\b(?:unlink|remove|rmtree|renames?|move|truncate|write_text|write_bytes|writelines|touch|chmod|symlink_to|copy\w*|system|Popen|executescript)\s*\("
+                     r"|paper\.db|owner\.log|graveyard\.md|survivors\.md|\.claude/(?:hooks|settings)|guard\.py")
+WRITES = re.compile(r"\b(?:unlink|remove|rmtree|renames?|move|truncate|write_text|write_bytes|writelines|touch|chmod|symlink_to|copy\w*|system|Popen|executescript|put)\s*\("
                     r"|os\.replace|subprocess|\.replace\(\s*[\w.]+\s*\)|open\([^)]*[\"'][wax]|\bUPDATE\b|\bDELETE\b|writeFile|unlinkSync|rmSync")
 RED_SCRIPTS = re.compile(r"^(lab/(facts|napkin|score)\.py|lab/lab\.py|backtest/backtest\.py|desk\.py)$")
 
@@ -119,8 +128,13 @@ def must_not_write(word: str, cwd: Path) -> None:
 
 # ---------- เครื่องมือแก้ไฟล์ ----------
 
+def who(row: dict) -> tuple:
+    """สิ่งที่แถวนี้ขออนุมัติ: กลยุทธ์ตัวไหน โค้ดชุดไหน หรือเหรียญไหนวันไหน"""
+    return tuple(row[k] for k in ("idea_id", "code_hash", "symbol", "event_utc") if row.get(k))
+
+
 def approvals(text: str) -> set[tuple]:
-    return {(r.get("symbol"), r.get("event_utc")) for r in csv.DictReader(io.StringIO(text)) if (r.get("approved") or "").strip().lower() == "yes"}
+    return {who(r) for r in csv.DictReader(io.StringIO(text)) if (r.get("approved") or "").strip().lower() == "yes"}
 
 
 def file_tool(tool: str, a: dict, cwd: Path) -> None:
@@ -208,10 +222,32 @@ def program(words: list[str]) -> list[str]:
     return [Path(w[0]).name.lower(), *w[1:]] if w else []
 
 
+def reads_only(name: str, args: list[str], bodies: list[str]) -> bool:
+    """โปรแกรมนี้แค่อ่านไฟล์ที่เอ่ยถึงหรือเปล่า"""
+    if name == "sed":
+        return not any(re.match(r"^(-[a-zA-Z]*i|--in-place)", a) for a in args)
+    if name == "awk":
+        return not re.search(r"print[^;}]*>|system\s*\(", " ".join(args))
+    if name == "sqlite3":
+        return not re.search(r"\b(insert|update|delete|drop|alter|replace|create|vacuum|attach)\b|\.(import|restore|read)\b", " ".join(args + bodies), re.I)
+    return name in READERS
+
+
+def peeks(code: str) -> str | None:
+    """โค้ดนี้จะเปิดไฟล์ความลับหรือข้อมูลที่ซ่อนไว้ไหม พูดถึงราคาย้อนหลังต้องระบุห้อง research ให้ชัด"""
+    if SECRET.search(code):
+        return SEALED[".env"]
+    if OPEN_EXAM.search(code) or PRICES.search(code) and (re.search(r"\bhidden\b", code) or "research" not in code):
+        return SEALED["data/history/hidden"]
+    return None
+
+
 def scan_code(code: str, red: bool) -> None:
     """โค้ดที่ส่งให้ python -c หรือ heredoc"""
-    if OPEN_EXAM.search(code):
-        raise Deny(SEALED[".env"] if re.search(r"[\"'/]\.env\b", code) else SEALED["data/history/hidden"])
+    if why := peeks(code):
+        raise Deny(why)
+    if m := SAVES.search(code):
+        raise Deny(f"โค้ดนี้เขียนทับ {m[0].split('(', 1)[1].strip(' f' + chr(34) + chr(39))} ซึ่งโปรแกรมหรือเจ้าของเท่านั้นที่เขียนได้")
     if ORDERS.search(code):
         raise Deny("บอทนี้ใช้เงินจำลองเท่านั้น ห้ามมีโค้ดส่งคำสั่งจริงหรือ API key")
     if (m := GUARDED.search(code)) and WRITES.search(code):
@@ -253,13 +289,13 @@ def one(c: Cmd, cwd: Path, red: bool) -> Path:
             must_not_write(w, cwd)
             if red and "reports/scores_raw/" not in w and not w.startswith("/tmp/"):
                 raise Deny("ฝ่ายค้านอ่านอย่างเดียว เขียนได้เฉพาะคะแนนใน reports/scores_raw/")
-    w = program(c.words)
-    if not w:
-        return cwd
-    name, args = w[0], w[1:]
     for a in c.words:                                            # $(...) ที่ซ่อนอยู่ในคำ
         for inner in re.findall(r"\$\((.*)\)", a, re.S):
             shell(inner, cwd, red)
+    w = program(c.words) if c.words[:1] != ["for"] else []       # for f in a b c เป็นแค่รายการคำ ไม่ใช่คำสั่ง
+    if not w:
+        return cwd
+    name, args = w[0], w[1:]
     if name in TEXT:
         return cwd
     if name in SHELLS:
@@ -268,24 +304,29 @@ def one(c: Cmd, cwd: Path, red: bool) -> Path:
     if name == "git":
         git(args, cwd, red)
         return cwd
-    is_python = bool(PYTHONS.match(name))
+    is_python, reads = bool(PYTHONS.match(name)), reads_only(name, args, c.bodies)
     if is_python or name in OTHER_CODE:
         flag = "-c" if is_python else "-e"
         for code in ([args[args.index(flag) + 1]] if flag in args[:-1] else []) + c.bodies:
-            scan_code(code, red)
+            if cwd == ROOT or ROOT in cwd.parents or ROOT.name in code:      # งานอื่นใน repo เดียวกันไม่เกี่ยวกับบอท
+                scan_code(code, red)
+        if not is_python and any(re.match(r"^-\w*i", a) for a in args):      # perl -pi แก้ไฟล์ในที่
+            for a in args:
+                must_not_write(a, cwd)
         script = next((a for a in args if not a.startswith("-")), "")
         rel = os.path.relpath(os.path.join(cwd, script), ROOT).replace(os.sep, "/")
         if rel == "desk.py" and OWNER_ONLY & set(args):
             raise Deny("คำสั่งนี้เป็นของเจ้าของ ต้องพิมพ์เองในเทอร์มินัล ให้บอกเจ้าของว่าต้องพิมพ์อะไร แทนการรันเอง")
         if red and flag not in args and not c.bodies and not RED_SCRIPTS.match(rel) and "pytest" not in args or red and "lock" in args:
             raise Deny("ฝ่ายค้านรันได้เฉพาะสคริปต์ตรวจใน lab/ backtest/ pytest และ desk.py ที่อ่านอย่างเดียว")
+        reads = is_python and "-m" in args and script in SAFE_MODULES
         args = [] if flag in args or "pytest" in args else [a for a in args if a != script]
     elif "desk.py" in " ".join(args) and OWNER_ONLY & set(" ".join(args).split()) and name not in READERS:
         raise Deny("คำสั่งนี้เป็นของเจ้าของ ต้องพิมพ์เองในเทอร์มินัล")
-    reads = name in READERS
-    if name == "sed" and any(re.match(r"^(-[a-zA-Z]*i|--in-place)", a) for a in args) or name == "awk" and re.search(r">|system", " ".join(args)):
-        reads = False
-    if name == "find" and {"-delete", "-exec", "-execdir", "-ok"} & set(args):
+    if name == "pytest":
+        return cwd
+    runs = next((program(args[k + 1:]) for k, a in enumerate(args) if a in ("-exec", "-execdir", "-ok", "-okdir")), None) if name == "find" else None
+    if name == "find" and ("-delete" in args or runs and not reads_only(runs[0], runs[1:], [])):
         named = [args[k + 1] for k, a in enumerate(args[:-1]) if a in ("-name", "-iname", "-path", "-wholename")]
         under = [os.path.join(a, n) for a in args[:1] for n in named] or args[:1]
         for z in (z for n in under for z in zones(n, cwd)):
@@ -298,7 +339,7 @@ def one(c: Cmd, cwd: Path, red: bool) -> Path:
     if red and not reads and not is_python and name not in SHELLS:
         raise Deny(f"ฝ่ายค้านอ่านอย่างเดียว ใช้ {name} ไม่ได้")
     for k, a in enumerate(args):
-        if a.startswith("-") and "=" not in a:
+        if a.startswith("-") and "=" not in a or name not in HANDLERS and not re.search(r"[/.~*?\[{]", a):
             continue
         for zone, sealed, side, why in zones(a, cwd):
             copied = name == "cp" and k < len(args) - 1
@@ -314,10 +355,11 @@ def one(c: Cmd, cwd: Path, red: bool) -> Path:
 
 
 def shell(text: str, cwd: Path, red: bool) -> None:
+    text = text.replace("\0", "")
     try:
         cmds = split(text)
     except ValueError:                                           # เครื่องหมายคำพูดไม่ครบคู่ อ่านไม่ออก จึงขวางถ้าพูดถึงของคุ้มครอง
-        if GUARDED.search(text) or OPEN_EXAM.search(text):
+        if GUARDED.search(text) or peeks(text):
             raise Deny("อ่านคำสั่งนี้ไม่ออก และมันพูดถึงไฟล์ที่ถูกล็อก ให้แยกเป็นคำสั่งสั้นๆ")
         return
     writes_py = False
@@ -335,8 +377,8 @@ def check(e: dict) -> str | None:
     tool, a, cwd = e.get("tool_name", ""), e.get("tool_input") or {}, Path(e.get("cwd") or ROOT)
     red = e.get("agent_type") == "redteam"
     try:
-        if tool in ("Bash", "PowerShell"):
-            text = a.get("command", "")
+        if tool in ("Bash", "PowerShell", "Monitor"):
+            text = a.get("command") or ""
             shell(text.replace("\\", "/") if tool == "PowerShell" else text, cwd, red)
         else:
             if red and tool in ("Write", "Edit", "NotebookEdit"):
@@ -347,16 +389,70 @@ def check(e: dict) -> str | None:
     return None
 
 
+MEMORY = ROOT / "state" / "guard"
+LAST = MEMORY / "last"                                           # ภาพตอนคำสั่งก่อนจบ
+
+
 def memo(e: dict) -> Path:
-    return ROOT / "state" / "guard" / (re.sub(r"\W", "", e.get("tool_use_id") or "one") + ".json")
+    return MEMORY / (re.sub(r"\W", "", e.get("tool_use_id") or "one") + ".memo")
+
+
+def recall(p: Path) -> dict:
+    return json.loads(zlib.decompress(base64.b64decode(p.read_bytes())))
+
+
+def receipts() -> str:
+    p = ROOT / RECEIPTS
+    return p.read_text(encoding="utf-8") if p.exists() else ""
 
 
 def snapshot() -> dict:
-    risk = hashlib.sha256(b"".join(p.read_bytes() for p in sorted((ROOT / "risk").glob("*.py")))).hexdigest()
+    """ภาพก่อนคำสั่ง: เนื้อไฟล์ที่ล็อกไว้ (latin-1 เก็บครบทุกไบต์) ใบเสร็จของเจ้าของ และจำนวนการทดสอบ"""
+    files = [ROOT / k for k in RETURNED] + [p for d in ("risk", ".claude/hooks") for p in (ROOT / d).rglob("*") if "__pycache__" not in p.parts]
     trials = ROOT / "reports" / "trials.csv"
     rows = list(csv.DictReader(trials.open(encoding="utf-8"))) if trials.exists() else []
-    return {"flag": FLAG.read_text(encoding="utf-8", errors="replace") if FLAG.exists() else None, "risk": risk, "rows": len(rows),
-            "ideas": len({r["idea_id"] for r in rows if r["stage"] != "score"})}
+    return {"at": time.time(), "files": {p.relative_to(ROOT).as_posix(): p.read_bytes().decode("latin-1") for p in files if p.is_file()},
+            "said": len(receipts()), "rows": len(rows), "ideas": len({r["idea_id"] for r in rows if r["stage"] not in ("score", "copy")})}
+
+
+def remember(p: Path, picture: dict) -> None:
+    """จดภาพไว้เทียบตอนคำสั่งจบ เก็บแบบบีบอัด คำสั่งที่ค้นแล้วแทนคำทั้งโฟลเดอร์จึงแก้ภาพนี้ไม่ได้"""
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_bytes(base64.b64encode(zlib.compress(json.dumps(picture).encode())))
+    os.replace(tmp, p)
+
+
+def others() -> list[tuple[Path, dict]]:
+    """ภาพของคำสั่งอื่นที่ยังวิ่งอยู่ ภาพที่ค้างเกินเวลาคือคำสั่งที่ไม่เคยรันหรือไม่จบ ลบทิ้ง"""
+    out = []
+    for q in MEMORY.glob("*.memo"):
+        try:
+            m = recall(q)
+        except (OSError, ValueError, zlib.error):                # คำสั่งนั้นเพิ่งจบพอดี
+            continue
+        if time.time() - m["at"] > LONGEST:
+            q.unlink(missing_ok=True)
+        else:
+            out.append((q, m))
+    return out
+
+
+def changes(was: dict, now: dict) -> list[tuple[str, str | None, str | None, set[tuple]]]:
+    """ไฟล์ล็อกที่ไม่เหมือนเดิม: ชื่อ เนื้อเดิม เนื้อใหม่ การอนุมัติที่เจ้าของไม่ได้พิมพ์
+
+    ไม่นับเบรกที่เพิ่งดึง แถวที่โปรแกรมเพิ่ม และการอนุมัติที่เจ้าของพิมพ์เอง
+    """
+    out, typed = [], set(receipts()[was["said"]:].split())
+    for name in sorted(was["files"].keys() | now["files"].keys()):
+        old, new = was["files"].get(name), now["files"].get(name)
+        if old == new or name == "STOP.flag" and old is None:
+            continue
+        table = name in (WINNERS, CALENDAR) and new is not None
+        fresh = {k for k in approvals(new) - approvals(old or "") if not typed & set(k)} if table else set()
+        if fresh or not table:
+            out.append((name, old, new, fresh))
+    return out
 
 
 def pre(e: dict) -> None:
@@ -364,12 +460,13 @@ def pre(e: dict) -> None:
         log(e, "ขวาง: " + why)
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}}))
     elif e.get("tool_name") in ("Bash", "PowerShell"):
-        p = memo(e)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        for old in p.parent.glob("*.json"):
-            if time.time() - old.stat().st_mtime > 6 * 3600:
-                old.unlink(missing_ok=True)
-        p.write_text(json.dumps(snapshot()), encoding="utf-8")
+        others()                                                 # ลบภาพที่ค้างจากคำสั่งที่ไม่เคยรัน
+        now = snapshot()
+        moved = [c[0] for c in changes(recall(LAST), now)] if LAST.exists() else []
+        remember(memo(e), now)
+        remember(LAST, now)
+        if moved:
+            say("PreToolUse", [f"{', '.join(moved)} เปลี่ยนไปตั้งแต่คำสั่งก่อน ถ้าเจ้าของแก้เองก็ทำงานต่อได้ ถ้าไม่ใช่ ให้หยุดแล้วดู git diff (อาจมาจากคำสั่งเบื้องหลัง)"])
 
 
 # ---------- หลังใช้เครื่องมือ ----------
@@ -391,26 +488,81 @@ def log(e: dict, result: str) -> None:
         f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime())} UTC | {e.get('agent_type') or 'main'} | {e.get('tool_name')} | {result} | {what}\n")
 
 
+def from_git(name: str, now: str | None, since: float) -> bool:
+    """ไฟล์เปลี่ยนเพราะดึงหรือสลับ branch ไม่ใช่เพราะคำสั่งนี้แก้เอง: ตรงกับ commit ล่าสุด และ commit นั้นทำไว้ก่อนคำสั่งนี้เริ่ม"""
+    try:
+        head, made = (subprocess.run(["git", *a], cwd=ROOT, capture_output=True, timeout=10)
+                      for a in (("show", f"HEAD:./{name}"), ("log", "-1", "--format=%ct", "--", name)))
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    same = head.returncode != 0 if now is None else head.stdout.replace(b"\r\n", b"\n") == now.encode("latin-1").replace(b"\r\n", b"\n")
+    return same and made.stdout.strip().isdigit() and int(made.stdout) < int(since)
+
+
+def unapprove(name: str, fresh: set[tuple]) -> None:
+    """เปลี่ยน yes ที่ไม่ได้มาจากเจ้าของกลับเป็น no แถวอื่นอยู่ครบ"""
+    text = (ROOT / name).read_bytes().decode("utf-8")
+    rows = list(csv.DictReader(io.StringIO(text)))
+    out = io.StringIO()
+    w = csv.DictWriter(out, list(rows[0]), lineterminator="\r\n" if "\r\n" in text else "\n")
+    w.writeheader()
+    w.writerows({**r, "approved": "no"} if who(r) in fresh else r for r in rows)
+    (ROOT / name).write_bytes(out.getvalue().encode("utf-8"))
+
+
+def undo(was: dict, now: dict) -> list[str]:
+    """คืนไฟล์ที่ล็อกไว้ให้เหมือนก่อนคำสั่ง ตัวที่ถูกเปลี่ยนเก็บไว้ให้ดูใน state/guard/reverted/"""
+    told = []
+    for name, old, new, fresh in changes(was, now):
+        if name != "STOP.flag" and from_git(name, new, was["at"]):
+            told.append(f"{name} เปลี่ยนตาม commit ที่ git เพิ่งดึงหรือสลับมา ให้แจ้งเจ้าของว่าตัวที่ใช้อยู่ตอนนี้ไม่ใช่ตัวเดิม")
+        elif fresh:
+            unapprove(name, fresh)
+            told.append(f"{name}: คำสั่งนี้อนุมัติ {', '.join(sorted(k[0] for k in fresh))} แทนเจ้าของ ยามเปลี่ยนกลับเป็น no แล้ว เจ้าของต้องพิมพ์ python desk.py approve หรือ approve-dates เอง")
+        else:
+            path, aside = ROOT / name, MEMORY / "reverted" / f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{name.replace('/', '_')}"
+            if new is not None:
+                aside.parent.mkdir(parents=True, exist_ok=True)
+                aside.write_bytes(new.encode("latin-1"))
+            if old is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(old.encode("latin-1"))
+            for q, m in others():                                # คำสั่งที่เริ่มหลังไฟล์ถูกแก้ จำตัวที่ถูกแก้ไว้เป็นของเดิม แก้ความจำนั้นด้วย
+                if m["files"].get(name) == new:
+                    m["files"].pop(name, None)
+                    remember(q, {**m, "files": {**m["files"], **({name: old} if old is not None else {})}})
+            told.append(f"{name} ถูกเปลี่ยนหรือลบระหว่างคำสั่งนี้ ยามคืนให้แล้ว" + (f" ตัวที่ถูกเปลี่ยนเก็บไว้ที่ {aside.relative_to(ROOT).as_posix()}" if new is not None else "")
+                        + " คนเท่านั้นที่แก้ได้ ให้หยุดแล้วรายงานเจ้าของ ถ้าเจ้าของเป็นคนแก้เอง ให้แก้อีกครั้งตอน Claude ว่าง")
+    return told
+
+
+def say(event: str, told: list[str], loud: list[str] | None = None) -> None:
+    """told ไปถึง Claude ส่วน loud (ปกติคือทั้งหมด) ขึ้นให้เจ้าของเห็นด้วย"""
+    loud = told if loud is None else loud
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": "\n".join(told)}, **({"systemMessage": "\n".join(loud)} if loud else {})}))
+
+
 def post(e: dict) -> None:
     failed, told = e.get("hook_event_name") == "PostToolUseFailure", []
     p = memo(e)
-    if e.get("tool_name") in ("Bash", "PowerShell") and p.exists():
-        was, now = json.loads(p.read_text(encoding="utf-8")), snapshot()
+    if e.get("tool_name") in ("Bash", "PowerShell") and not p.exists():
+        told.append("ภาพที่ยามจำไว้ใน state/guard หายไประหว่างคำสั่งนี้ จึงบอกไม่ได้ว่าไฟล์ที่ล็อกไว้ถูกแก้ไหม ให้ดู git status แล้วรายงานเจ้าของ")
+    elif e.get("tool_name") in ("Bash", "PowerShell"):
+        was, now = recall(p), snapshot()
         p.unlink(missing_ok=True)
-        if was["flag"] is not None and now["flag"] is None:
-            FLAG.write_text(was["flag"], encoding="utf-8")
-            told.append("STOP.flag หายไประหว่างคำสั่งนี้ ยามคืนให้แล้ว คนเท่านั้นที่ลบได้ ให้หยุดงานแล้วรายงานเจ้าของ")
-        if was["risk"] != now["risk"]:
-            told.append("ไฟล์ใน risk/ เปลี่ยนระหว่างคำสั่งนี้ ให้ดู git diff risk/ แล้วแจ้งเจ้าของทันที")
+        told += undo(was, now)
+        remember(LAST, snapshot())
+        if now["rows"] < was["rows"]:
+            told.append(f"reports/trials.csv เหลือ {now['rows']} แถวจาก {was['rows']} จำนวนครั้งที่ลองต้องไม่ลดลง ถ้าไม่ได้สลับ branch ให้กู้คืนด้วย git reflog แล้วรายงานเจ้าของ")
         if not failed and TESTS.search((e.get("tool_input") or {}).get("command", "")):
             n = now["rows"] - was["rows"]
-            told.append(f"จดผลทดสอบ {n} แถวใน reports/trials.csv แล้ว ลองมาแล้ว {now['ideas']} ไอเดีย" if n else
+            told.append(f"จดผลทดสอบ {n} แถวใน reports/trials.csv แล้ว ลองมาแล้ว {now['ideas']} ไอเดีย" if n > 0 else
                         "คำสั่งทดสอบนี้ไม่ได้เพิ่มแถวใน reports/trials.csv ทุกการทดสอบต้องถูกนับ ให้หาสาเหตุก่อนทำต่อ")
     log(e, "ไม่สำเร็จ" if failed else "สำเร็จ")
     if told:
-        loud = [t for t in told if "trials.csv แล้ว" not in t]
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": e.get("hook_event_name") or "PostToolUse", "additionalContext": "\n".join(told)},
-                          **({"systemMessage": "\n".join(loud)} if loud else {})}))
+        say(e.get("hook_event_name") or "PostToolUse", told, [t for t in told if "trials.csv แล้ว" not in t])
 
 
 if __name__ == "__main__":
