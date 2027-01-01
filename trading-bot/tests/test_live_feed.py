@@ -177,6 +177,34 @@ def test_exchange_error_reaches_the_engine_loop(live):
         feed.quotes()
 
 
+def test_country_refusal_is_explained_in_thai_everywhere(live, monkeypatch, tmp_path, capsys, caplog):
+    """Binance ไม่ให้บริการบางประเทศ เจ้าของต้องเห็นเหตุผลเดียวกันทุกที่ ไม่ใช่ข้อความโปรแกรม"""
+    import desk
+    from data import scan
+    srv, _ = live(coins(), T0 + 1100 * HOUR)
+    srv.refused = True
+    monkeypatch.setattr("engine.feed.LiveFeed", lambda size: LiveFeed(size, *reversed(srv.exchange())))
+    monkeypatch.setattr(pe, "_logging", lambda: None)
+    monkeypatch.setattr("sys.argv", ["x"])
+    for m in (desk, scan, pe):
+        monkeypatch.setattr(m, "ROOT", tmp_path)
+    why = "Binance ไม่ให้บริการจากประเทศที่เครื่องนี้ต่อเน็ตออกไป"
+
+    assert not desk.check() and why in capsys.readouterr().out
+    with pytest.raises(SystemExit, match=why):
+        scan.main()
+    with pytest.raises(Exception):
+        pe.main(once=True)
+    assert why in caplog.text and "restricted location" not in caplog.text
+
+
+def test_451_inside_a_web_address_is_not_a_country_refusal():
+    """เวลาในลิงก์มีเลข 451 อยู่ได้ ต้องไม่บอกสาเหตุผิด"""
+    from engine.feed import why_offline
+    why = why_offline(ConnectionError("GET https://fapi.binance.com/fapi/v1/fundingRate?symbol=BTCUSDT&startTime=1704514500000"))
+    assert why.startswith("ConnectionError") and "ประเทศ" not in why
+
+
 def test_scan_runs_on_live_feed(live, monkeypatch):
     from data import scan
     srv, feed = live(coins(), T0 + 35 * DAY + 20 * 60_000)

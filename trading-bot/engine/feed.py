@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -28,6 +29,21 @@ class Unpublished(Exception):
     def __init__(self, sym: str, due: int, known: tuple[np.ndarray, np.ndarray]):
         super().__init__(f"ตลาดยังไม่ประกาศ funding ของ {sym} รอบ {iso(due)} UTC")
         self.due, self.known = due, known
+
+
+def why_offline(e: BaseException | None) -> str:
+    """บอกเจ้าของว่าทำไมถามตลาดไม่ได้ ไล่หาสาเหตุจริงที่ซ่อนอยู่ใต้ข้อผิดพลาดชั้นนอก"""
+    first, text = e, ""
+    while e is not None:
+        text += f" {type(e).__name__}: {e}"
+        e = e.__cause__ or e.__context__
+    for sign, why in ((r"restricted location|\b451\b", "Binance ไม่ให้บริการจากประเทศที่เครื่องนี้ต่อเน็ตออกไป"),
+                      (r"Tunnel", "ตัวกรองเครือข่ายของเครื่องนี้ไม่อนุญาตให้ไป Binance"),
+                      (r"resolve", "หาเซิร์ฟเวอร์ไม่เจอ เน็ตหลุดหรือผู้ให้บริการอินเทอร์เน็ตปิดกั้น"),
+                      (r"timed out", "ตลาดตอบช้าเกิน 20 วินาที")):
+        if re.search(sign, text):
+            return why
+    return f"{type(first).__name__}: {str(first)[:200]}"
 
 
 @dataclass(frozen=True)

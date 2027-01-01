@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT))
 
 from core import events, ideas, ta  # noqa: E402
 from core.settings import DAY, HOUR, iso  # noqa: E402
+from engine.feed import why_offline  # noqa: E402
 
 FRESH_MS = 10 * 60_000
 BACK_H = 2
@@ -145,7 +146,7 @@ def scan(feed, size: int = 30) -> dict:
         try:
             r = fn(now=now, feed=feed, top=top, candles=candles)
         except Exception as e:                                     # แหล่งข้อมูลหนึ่งล่ม ไม่ทำให้ทั้งรอบเสีย
-            r = f"ขาด ต่อแหล่งข้อมูลไม่ได้ ({type(e).__name__}: {str(e)[:120]})"
+            r = f"ขาด ต่อแหล่งข้อมูลไม่ได้ ({why_offline(e)})"
         if isinstance(r, str):
             missing.append(f"{label}: {r}")
         else:
@@ -180,9 +181,13 @@ def main() -> None:
         when = datetime.fromisoformat(sys.argv[sys.argv.index("--replay") + 1]).replace(tzinfo=timezone.utc)
         print(text(scan(ReplayFeed(World(), int(when.timestamp() * 1000)))))
         return
+    import ccxt
     from core.settings import config
     from engine.feed import LiveFeed
-    r = scan(LiveFeed(config()["market"]["universe_size"]))
+    try:
+        r = scan(LiveFeed(config()["market"]["universe_size"]))
+    except ccxt.BaseError as e:
+        raise SystemExit(f"กวาดตลาดไม่ได้ เพราะต่อ Binance ไม่ได้: {why_offline(e)}")
     REPORT.write_text(text(r), encoding="utf-8")
     (ROOT / "state").mkdir(exist_ok=True)
     (ROOT / "state" / "scan.json").write_text(json.dumps(r, ensure_ascii=False, indent=1), encoding="utf-8")

@@ -32,7 +32,7 @@ from core import events, market, passmarks  # noqa: E402
 from core.costs import FEE  # noqa: E402
 from core.settings import DAY, HOUR, config, iso  # noqa: E402
 from core.simulate import Signal, Trade, floating, run_trade, sealed, settle, stop_fill, week_of  # noqa: E402
-from engine.feed import PUBLISH, Unpublished  # noqa: E402
+from engine.feed import PUBLISH, Unpublished, why_offline  # noqa: E402
 from engine.ledger import Ledger  # noqa: E402
 from lab import strategy  # noqa: E402
 from risk import risk_wall  # noqa: E402
@@ -182,7 +182,7 @@ class Engine:
     @staticmethod
     def _again(what: str, r, e: Exception) -> None:
         level = logging.INFO if isinstance(e, Unpublished) else logging.ERROR
-        log.log(level, "%s %s ไม่ได้ รอบหน้าลองใหม่: %s: %s", what, r["id"], type(e).__name__, str(e)[:200])
+        log.log(level, "%s %s ไม่ได้ รอบหน้าลองใหม่: %s", what, r["id"], why_offline(e))
 
     def _final_price(self, r, blind: bool) -> float:
         """ราคาปิดของเหรียญที่ถูกถอด ส่วนที่ไม่รู้ให้คิดว่าโดนตัดขาดทุน ไม่เดาเข้าข้างตัวเอง"""
@@ -254,7 +254,7 @@ class Engine:
                 c, failed = None, failed + 1
                 if failed == min(3, len(todo)):
                     raise
-                log.warning("ขอแท่งของ %s ไม่ได้: %s: %s", sym, type(e).__name__, str(e)[:200])
+                log.warning("ขอแท่งของ %s ไม่ได้: %s", sym, why_offline(e))
             if c is None or c.t[-1] + HOUR < closed:
                 late.append(sym)
                 continue
@@ -410,7 +410,7 @@ def main(once: bool = False) -> None:
             fails = 0
         except Exception as e:                                           # เน็ตหลุด ตลาดล่ม: จดไว้ รอ แล้วลองใหม่ ไม่ล้มทั้งเครื่อง
             fails += 1
-            log.error("รอบนี้ไม่สำเร็จ (ครั้งที่ %d): %s: %s", fails, type(e).__name__, str(e)[:300])
+            log.error("รอบนี้ไม่สำเร็จ (ครั้งที่ %d): %s", fails, why_offline(e))
             if once:
                 raise
         if once:

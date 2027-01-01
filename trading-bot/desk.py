@@ -150,21 +150,6 @@ def status() -> None:
         print(f"- {d.title}\n    {d.yes}")
 
 
-def why_offline(e: BaseException | None) -> str:
-    """ไล่หาสาเหตุจริงที่ซ่อนอยู่ใต้ข้อผิดพลาดชั้นนอก"""
-    first, text = e, ""
-    while e is not None:
-        text += f" {type(e).__name__}: {e}"
-        e = e.__cause__ or e.__context__
-    for sign, why in (("451", "Binance ไม่ให้บริการจากประเทศที่เครื่องนี้ต่อเน็ตออกไป"),
-                      ("Tunnel", "ตัวกรองเครือข่ายของเครื่องนี้ไม่อนุญาตให้ไป fapi.binance.com"),
-                      ("resolve", "หาเซิร์ฟเวอร์ไม่เจอ เน็ตหลุดหรือผู้ให้บริการอินเทอร์เน็ตปิดกั้น"),
-                      ("timed out", "ตลาดตอบช้าเกิน 20 วินาที ลองใหม่อีกครั้ง")):
-        if sign in text:
-            return why
-    return f"{type(first).__name__}: {str(first)[:160]}"
-
-
 def check() -> bool:
     """ตรวจทุกอย่างที่บอทต้องใช้ คืน True ถ้าพร้อมเดิน"""
     good = True
@@ -183,14 +168,14 @@ def check() -> bool:
             missing.append(name)
     line(not missing, "ไลบรารีครบ" if not missing else f"ขาด {', '.join(missing)}: สั่ง pip install -r requirements.txt")
     line(None if stop_flag_on(ROOT) else True, "มี STOP.flag บอทจะไม่เปิดไม้ใหม่" if stop_flag_on(ROOT) else "ไม่มี STOP.flag")
-    hist = len(list((ROOT / "data" / "history" / "research" / "klines").glob("*.npz")))
-    line(True if hist else None, f"ราคาย้อนหลัง {hist} เหรียญ" if hist else "ยังไม่มีราคาย้อนหลัง (ใช้เฉพาะงานวิจัย): สั่ง python data/download.py")
+    hist = any((ROOT / "data" / "history" / "research" / "klines").glob("*.npz"))
+    line(True if hist else None, "มีราคาย้อนหลังสำหรับงานวิจัย" if hist else "ยังไม่มีราคาย้อนหลัง (ใช้เฉพาะงานวิจัย): สั่ง python data/download.py")
     if (led := report.ledger(ROOT)) is not None and (note := balance_note(led)):
         line(None, note)
     if not missing:
         ok, text = strategies()
         line(True if ok else None, f"กลยุทธ์ที่อนุมัติ: {text}" + ("" if ok else "\n    บอทจะเฝ้าตลาดแต่ไม่เทรด"))
-        from engine.feed import LiveFeed
+        from engine.feed import LiveFeed, why_offline
         try:
             feed = LiveFeed(config()["market"]["universe_size"])
             feed.now()

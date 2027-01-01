@@ -11,6 +11,8 @@ from urllib.parse import parse_qsl, urlparse
 from core.settings import DAY, HOUR
 
 MINUTE = 60_000
+REFUSED = {"code": 0, "msg": "Service unavailable from a restricted location according to 'b. Eligibility' in https://www.binance.com/en/terms. "
+                             "Please contact customer service if you believe you received this message in error."}      # ข้อความจริงที่ Binance ตอบ 2027-01-01
 
 
 class MockBinance(ThreadingHTTPServer):
@@ -22,6 +24,7 @@ class MockBinance(ThreadingHTTPServer):
         self.halted: set[str] = set()                   # เหรียญที่ถูกถอดออกจากตลาด
         self.forgets = False                            # ตลาดไม่ให้แท่งของเหรียญที่ถูกถอดแล้วด้วย
         self.funding_lag = 0                            # ตลาดประกาศค่า funding หลังเวลาจ่ายกี่มิลลิวินาที
+        self.refused = False                            # ตลาดไม่ให้บริการประเทศนี้
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def exchange(self):
@@ -45,6 +48,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u, srv = urlparse(self.path), self.server
         srv.calls.append(u.path)
+        if srv.refused:
+            return self._send(REFUSED, 451)
         if srv.fail and srv.fail in u.path:
             return self._send({"code": -1003, "msg": "Too many requests"}, 503)
         if srv.forgets and dict(parse_qsl(u.query)).get("symbol") in srv.halted:
